@@ -31,3 +31,5 @@ services:
         sync: false # your VERIFIED Resend domain address, e.g. evan@bespoke-hq.com
       - key: RESEND_API_KEY
         sync: false # REQUIRED on Render: SMTP ports are blocked → email goes over HTTPS
+      - key: REPLY_TO_EMAIL
+        sync: false # your Gmail — prospect replies land in your inbox
