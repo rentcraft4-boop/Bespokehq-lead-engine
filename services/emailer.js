@@ -1,0 +1,196 @@
+/**
+ * BeSpokeHQ Lead Engine — outreach emailer.
+ *
+ * BeSpokeHQ rework vs the original SHIFT version:
+ *  - Sender identity: "<name> | BeSpokeHQ" (settings.senderName, default Evan). No SHIFT strings.
+ *  - Default template comes from the BeSpokeHQ pitch copy deck (Offer #1 first-touch default,
+ *    or the lead's matched plan template).
+ *  - ABORT-AT-SEND: if the final subject/body still contains an unresolved {placeholder} or
+ *    [placeholder], the send is REFUSED — nothing half-written ever reaches a prospect.
+ *  - Unreachable leads are never emailable.
+ *  - Auto-sends (autopilot) automatically append the STOP opt-out line.
+ *  - Every send records pitchHistory {plan, channel, at} so plan matching can rotate follow-ups.
+ */
+
+const nodemailer = require('nodemailer');
+const db = require('./db');
+const { hasUnresolvedPlaceholders } = require('./lmStudio');
+
+// SMTP config: .env (SMTP_HOST/PORT/USER/PASS/FROM) always wins over Settings.
+// Secrets live in .env and never leave this machine.
+function getSmtpConfig() {
+  const s = db.getSettings().smtp || {};
+  return {
+    host: (process.env.SMTP_HOST || s.host || '').trim(),
+    port: Number(process.env.SMTP_PORT || s.port) || 587,
+    user: (process.env.SMTP_USER || s.user || '').trim(),
+    pass: process.env.SMTP_PASS || s.pass || '',
+    fromEmail: (process.env.SMTP_FROM || s.fromEmail || '').trim(),
+  };
+}
+
+function getTransporter() {
+  const c = getSmtpConfig();
+  if (!c.host || !c.user || !c.pass) return null;
+  return nodemailer.createTransport({
+    host: c.host,
+    port: c.port,
+    secure: c.port === 465,
+    auth: { user: c.user, pass: c.pass },
+  });
+}
+
+/** Resolve known tokens, then verify nothing unresolved remains. */
+function resolveAndCheck(text, lead) {
+  const settings = db.getSettings();
+  let out = String(text || '');
+  const first = String(lead.contactPerson || '').trim().split(/\s+/)[0] || 'there';
+  out = out
+    .replace(/\{\s*(?:first\s*name|firstname|name)\s*\}/gi, first)
+    .replace(/\{\s*(?:company|business)(?:\s*name)?\s*\}/gi, lead.companyName || 'your business')
+    .replace(/\{\s*sender\s*name\s*\}/gi, settings.senderName || 'Evan')
+    .replace(/\{\s*agency\s*\}/gi, 'BeSpokeHQ')
+    .replace(/\[Name\]|\{Name\}/gi, first);
+  if (hasUnresolvedPlaceholders(out)) {
+    throw new Error('Send aborted: unresolved placeholder left in the pitch text. Edit the pitch and resend.');
+  }
+  return out;
+}
+
+const OPT_OUT = `\n\nYou're getting this one note because your business site is public — reply STOP and you won't hear from me again.`;
+
+function sendTestEmail(toEmail, smtpOverride = {}) {
+  const cfg = { ...getSmtpConfig() };
+  for (const k of ['host', 'port', 'user', 'pass', 'fromEmail']) {
+    if (smtpOverride && smtpOverride[k]) cfg[k] = smtpOverride[k];
+  }
+  if (!cfg.host || !cfg.user || !cfg.pass) throw new Error('SMTP not configured. Add your Gmail app password in .env (SMTP_PASS) or in Settings → Email first.');
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: Number(cfg.port) || 587,
+    secure: Number(cfg.port) === 465,
+    auth: { user: cfg.user, pass: cfg.pass },
+  });
+  const settings = db.getSettings();
+  const senderEmail = cfg.fromEmail || cfg.user;
+  return transporter.sendMail({
+    from: `"${settings.senderName || 'Evan'} | BeSpokeHQ" <${senderEmail}>`,
+    to: toEmail || settings.senderEmail || senderEmail,
+    subject: 'BeSpokeHQ Lead Engine — test email',
+    text: `Hello,\n\nThis is a test email confirming your sending account is connected to the BeSpokeHQ Lead Engine.\n\nEvan\nFounder, BeSpokeHQ · bespoke-hq.com`,
+  });
+}
+
+/**
+ * Send the (custom or stored) pitch for a lead.
+ * opts.auto = true for autopilot sends → appends the STOP opt-out line.
+ */
+async function sendOutreachEmail(leadId, customSubject, customBody, opts = {}) {
+  const lead = db.getLead(leadId);
+  if (!lead) throw new Error('Lead not found');
+  if (lead.status === 'Unreachable') {
+    throw new Error('This lead is marked Unreachable — its audit data is not trustworthy, so it can never be emailed.');
+  }
+  if (!lead.email) throw new Error('Lead does not have a valid email address');
+
+  const settings = db.getSettings();
+  const plan = lead.recommendedPlan || 'plan1';
+
+  let rawSubject = customSubject || lead.pitches?.coldEmail?.subject || defaultSubject(plan, lead);
+  let rawBody = customBody || lead.pitches?.coldEmail?.body || defaultBody(plan, lead);
+
+  const subject = resolveAndCheck(rawSubject, lead);
+  let body = resolveAndCheck(rawBody, lead);
+  if (opts.auto && !/reply\s*stop/i.test(body)) body += OPT_OUT;
+
+  const transporter = getTransporter();
+
+  if (transporter) {
+    const senderEmail = getSmtpConfig().fromEmail || getSmtpConfig().user;
+    const info = await transporter.sendMail({
+      from: `"${settings.senderName || 'Evan'} | BeSpokeHQ" <${senderEmail}>`,
+      to: lead.email,
+      subject,
+      text: body,
+    });
+
+    const updated = markSent(lead, 'ACCOUNT_SENT');
+    return { success: true, mode: 'ACCOUNT_SENT', messageId: info.messageId, lead: updated };
+  }
+
+  // No SMTP configured → hand the pitch to the user's own mail client.
+  const mailtoUrl = `mailto:${encodeURIComponent(lead.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const updated = markSent(lead, 'CLIENT_LAUNCH');
+  return {
+    success: true,
+    mode: 'CLIENT_LAUNCH',
+    mailtoUrl,
+    lead: updated,
+    message: 'No SMTP configured. Opening your email client with the pitch pre-filled and marking the lead as contacted.',
+  };
+}
+
+function defaultSubject(plan, lead) {
+  const map = {
+    plan1: `Quick question about ${lead.companyName}'s website`,
+    plan2: `Who's running ${lead.companyName}'s socials?`,
+    plan3: `${lead.companyName}'s next stage — creative without the overhead`,
+  };
+  return map[plan] || map.plan1;
+}
+
+/* Offer #1 template — the copy-deck default when a lead has no stored pitch yet. */
+function defaultBody(plan, lead) {
+  const first = String(lead.contactPerson || '').trim().split(/\s+/)[0] || 'there';
+  const company = lead.companyName || 'your business';
+  const niche = (lead.niche || 'local').toLowerCase();
+  const location = lead.location || '';
+  const speed = lead.ttfbMs ? (lead.ttfbMs / 1000).toFixed(1) : '';
+  const stack = (lead.techStack || []).join(', ');
+  const stackClause = stack ? `, usually the ${stack.split(',')[0]} setup adding lag` : '';
+  const speedLine = speed ? `your site took about ${speed}s to load on mobile${stackClause}` : `your site is slower on mobile than it needs to be`;
+  return `Hi ${first},
+
+I came across ${company} while looking at ${niche} businesses in ${location} — ${speedLine}.
+
+Here's why that matters: more than half of mobile visitors leave before a slow page finishes — and they call the next ${niche} business instead.
+
+We fix exactly this at BeSpokeHQ: a conversion website built for businesses where reputation drives revenue — $1,000 build + $200/month care plan, live in 5-7 days. Mobile-first, loads in under a second, tap-to-call and booking built in, and updates/security handled for you after launch.
+
+Can I send you a free homepage mockup of a faster ${company}? If you don't love it, it's yours to keep anyway.
+
+Evan
+Founder, BeSpokeHQ · bespoke-hq.com`;
+}
+
+function markSent(lead, mode) {
+  db.logEvent('outreach', `Pitch emailed to ${lead.companyName || 'lead'} (${mode === 'CLIENT_LAUNCH' ? 'via mail client' : 'via SMTP'})`);
+  const history = Array.isArray(lead.pitchHistory) ? lead.pitchHistory.slice() : [];
+  history.push({ plan: lead.recommendedPlan || 'plan1', channel: 'email', at: new Date().toISOString() });
+  return db.updateLead(lead.id, {
+    status: 'Outreach Sent',
+    channelUsed: 'Email',
+    lastContactDate: new Date().toISOString(),
+    nextFollowUpDate: new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0],
+    pitchHistory: history,
+  });
+}
+
+/* Generic transactional mail (sign-in codes, admin password resets).
+   Returns {ok:true} or {ok:false,error} — callers fail closed on error. */
+async function sendRawMail(to, subject, text) {
+  const transporter = getTransporter();
+  if (!transporter) return { ok: false, error: 'SMTP not configured' };
+  const cfg = getSmtpConfig();
+  try {
+    await transporter.sendMail({
+      from: `"${db.getSettings().senderName || 'Evan'} | BeSpokeHQ" <${cfg.fromEmail || cfg.user}>`,
+      to, subject, text,
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+module.exports = { sendTestEmail, sendOutreachEmail, resolveAndCheck, defaultBody, getTransporter, getSmtpConfig, sendRawMail };

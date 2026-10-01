@@ -1,0 +1,31 @@
+# BeSpokeHQ Lead Engine — Render blueprint (optional; you can also wire everything in the dashboard)
+# Deploy: Render → New → Blueprint → point at this repo, or use as the env-var reference.
+services:
+  - type: web
+    name: bespokehq-lead-engine
+    runtime: node
+    plan: free
+    healthCheckPath: /api/health
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: ADMIN_EMAILS
+        value: anubhavtiwari4004@gmail.com,evan595404@gmail.com
+      - key: TIDB_URL
+        sync: false        # paste in dashboard: mysql://user:pass@host:4000/dbname
+      - key: GROQ_API_KEY
+        sync: false        # gsk_… (console.groq.com/keys)
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false        # your Gmail address (also the OTP/reset sender)
+      - key: SMTP_PASS
+        sync: false        # Gmail app password (16 chars)
+      - key: SMTP_FROM
+        sync: false        # same Gmail address

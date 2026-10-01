@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BeSpokeHQ | AI Lead Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+
+  <!-- Top App Navigation -->
+  <header class="app-header">
+    <div class="brand-section">
+      <div class="brand-logo">
+        <span class="logo-text">BeSpokeHQ<span class="dot">.</span></span>
+        <span class="logo-badge">AI LEAD ENGINE</span>
+      </div>
+      <p class="brand-sub">Always-on client acquisition & lead scoring for BeSpokeHQ — powered by LM Studio</p>
+    </div>
+
+    <div class="header-controls">
+      <!-- Back to Lead Console -->
+      <a href="/" class="btn-back" title="Back to the Lead Console (charts + activity)">
+        <span class="arrow">←</span> Console
+      </a>
+
+      <!-- LM Studio Live Indicator -->
+      <div id="lm-studio-status" class="lm-indicator offline" title="Click to configure LM Studio">
+        <span class="status-pulse"></span>
+        <span id="lm-status-text">LM Studio Checking...</span>
+      </div>
+
+      <!-- Autopilot Mode Toggle -->
+      <div class="autopilot-toggle-box" title="When ON, qualified leads above score threshold are automatically processed">
+        <span class="toggle-label">⚡ Autopilot</span>
+        <label class="switch">
+          <input type="checkbox" id="toggle-autopilot">
+          <span class="slider round"></span>
+        </label>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="header-btn-group">
+        <button id="btn-quick-url" class="btn btn-primary">
+          <span class="icon">⚡</span> Quick Audit URL
+        </button>
+        <button id="btn-discover-niche" class="btn btn-secondary">
+          <span class="icon">🔍</span> Niche Search
+        </button>
+        <button id="btn-import-csv" class="btn btn-secondary" title="Import from CSV / Spreadsheet">
+          <span class="icon">📥</span> Import
+        </button>
+        <button id="btn-backup-json" class="btn btn-secondary" title="Export or Restore complete JSON lead database">
+          <span class="icon">💾</span> JSON Backup
+        </button>
+        <button id="btn-open-settings" class="btn btn-icon" title="Settings, Accounts & LM Studio">
+          ⚙️
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-main container">
+
+    <!-- Top Metric Stat Cards -->
+    <section class="stats-grid">
+      <div class="stat-card" id="card-total">
+        <div class="stat-icon total">👥</div>
+        <div class="stat-data">
+          <h3 id="stat-total-count">0</h3>
+          <p>Total Discovered</p>
+        </div>
+      </div>
+
+      <div class="stat-card" id="card-hot">
+        <div class="stat-icon hot">🔥</div>
+        <div class="stat-data">
+          <h3 id="stat-hot-count">0</h3>
+          <p>Hot Leads (Score 80+)</p>
+        </div>
+      </div>
+
+      <div class="stat-card" id="card-review">
+        <div class="stat-icon review">📋</div>
+        <div class="stat-data">
+          <h3 id="stat-review-count">0</h3>
+          <p>Review Queue</p>
+        </div>
+      </div>
+
+      <div class="stat-card" id="card-outreach">
+        <div class="stat-icon outreach">✉️</div>
+        <div class="stat-data">
+          <h3 id="stat-outreach-count">0</h3>
+          <p>Outreach Sent</p>
+        </div>
+      </div>
+
+      <div class="stat-card" id="card-replied">
+        <div class="stat-icon replied">💰</div>
+        <div class="stat-data">
+          <h3 id="stat-replied-count">0</h3>
+          <p>Replied / Won</p>
+        </div>
+      </div>
+
+      <div class="stat-card" id="card-followups">
+        <div class="stat-icon followups">🔔</div>
+        <div class="stat-data">
+          <h3 id="stat-followup-count">0</h3>
+          <p>Follow-ups Active</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Autopilot Activity Bar -->
+    <div id="autopilot-activity-bar" class="autopilot-banner" style="display:none;">
+      <div class="autopilot-banner-content">
+        <span class="autopilot-pulse"></span>
+        <div class="autopilot-text">
+          <strong id="autopilot-banner-title">⚡ Autonomous Lead Hunter & Outreacher Active</strong>
+          <span id="autopilot-banner-action">Hunting fresh verified email leads in the background...</span>
+        </div>
+      </div>
+      <div class="autopilot-banner-stats">
+        <span class="badge" id="ap-stat-scraped">Scraped: 0</span>
+        <span class="badge" id="ap-stat-audited">Audited: 0</span>
+        <span class="badge badge-success" id="ap-stat-emailed">Auto-Emailed: 0</span>
+      </div>
+    </div>
+
+    <!-- Toolbar & Filter Tabs -->
+    <section class="lead-toolbar">
+      <div class="filter-tabs-row">
+        <div class="filter-tabs">
+          <button class="tab-btn active" data-status="ALL">All Leads (<span id="count-tab-all">0</span>)</button>
+          <button class="tab-btn" data-status="Review Needed">📋 Review Queue (<span id="count-tab-review">0</span>)</button>
+          <button class="tab-btn" data-status="Outreach Sent">✉️ Outreached (<span id="count-tab-sent">0</span>)</button>
+          <button class="tab-btn" data-status="Replied / Warm">🔥 Warm / Booked (<span id="count-tab-warm">0</span>)</button>
+          <button class="tab-btn" data-status="Won / Closed">🏆 Won (<span id="count-tab-won">0</span>)</button>
+          <button class="tab-btn" data-status="Not Interested / Lost">📁 Archived (<span id="count-tab-archived">0</span>)</button>
+        </div>
+
+        <button id="btn-clear-all-leads" class="btn btn-secondary btn-sm" title="Clear all leads from the sheet" style="color:var(--text-muted);">
+          🗑️ Clear Sheet
+        </button>
+      </div>
+
+      <div class="search-and-controls">
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="lead-search" placeholder="Search company, tech stack, email, notes...">
+          <button id="btn-clear-search" class="clear-btn" style="display:none;">×</button>
+        </div>
+
+        <div class="filter-dropdowns">
+          <select id="filter-contact-type" class="select-dropdown">
+            <option value="ALL">📇 All Contacts</option>
+            <option value="EMAIL">✉️ Has Email</option>
+            <option value="PHONE_ONLY">📞 Phone Only (No Email)</option>
+            <option value="BOTH">✉️+📞 Has Both</option>
+            <option value="PHONE">📞 Has Phone (Any)</option>
+          </select>
+
+          <select id="filter-tier" class="select-dropdown">
+            <option value="ALL">All Score Tiers</option>
+            <option value="HOT">🔥 Hot (80+)</option>
+            <option value="WARM">⚡ Warm (50-79)</option>
+            <option value="COLD">❄️ Cold (&lt;50)</option>
+          </select>
+
+          <select id="filter-sort-by" class="select-dropdown">
+            <option value="updatedAt">⏱️ Newest First</option>
+            <option value="leadScore">🔥 Highest Score</option>
+            <option value="ttfbMs">🐢 Slowest Website</option>
+            <option value="companyName">🔤 Name A-Z</option>
+          </select>
+
+          <button id="btn-run-autopilot-batch" class="btn btn-warning" title="Run AI Audit & Scoring on un-audited leads">
+            ⚡ Run Batch AI
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main CRM Table View -->
+    <section class="table-container">
+      <table class="leads-table" id="leads-table">
+        <thead>
+          <tr>
+            <th width="24%">Company & Website</th>
+            <th width="14%">Detected Tech & Speed</th>
+            <th width="18%">Direct Contacts</th>
+            <th width="12%">Lead Score</th>
+            <th width="12%">Status</th>
+            <th width="10%">Last / Next Contact</th>
+            <th width="10%">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="leads-tbody">
+          <!-- Populated via JavaScript -->
+        </tbody>
+      </table>
+
+      <!-- Empty State -->
+      <div id="table-empty-state" class="empty-state" style="display:none;">
+        <div class="empty-icon">🎯</div>
+        <h3>No Leads in Sheet</h3>
+        <p>Start by discovering live prospects via Niche Search, Reddit Scanner, or Quick URL Audit.</p>
+        <div style="display:flex; justify-content:center; gap:10px; margin-top:14px;">
+          <button id="btn-empty-niche" class="btn btn-primary">🔍 Niche Discovery</button>
+          <button id="btn-empty-url" class="btn btn-secondary">⚡ Quick URL Audit</button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ================= MODALS ================= -->
+
+  <!-- 1. Pitch Review & Outreach Modal -->
+  <div id="modal-pitch" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog modal-large">
+      <div class="modal-header">
+        <div>
+          <h2 id="pitch-modal-title">Lead Outreach & AI Pitch</h2>
+          <p id="pitch-modal-sub" class="modal-sub">Target: <span id="pitch-modal-company" class="highlight"></span></p>
+        </div>
+        <button class="btn-close-modal" data-close="modal-pitch">×</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Top Lead Snapshot Row -->
+        <div class="lead-snapshot-row">
+          <div class="snapshot-col">
+            <span class="meta-label">Website:</span>
+            <a id="pitch-modal-url" href="#" target="_blank" class="meta-link"></a>
+          </div>
+          <div class="snapshot-col">
+            <span class="meta-label">Tech Stack:</span>
+            <span id="pitch-modal-stack" class="meta-tag"></span>
+          </div>
+          <div class="snapshot-col">
+            <span class="meta-label">Load Speed:</span>
+            <span id="pitch-modal-speed" class="meta-tag"></span>
+          </div>
+          <div class="snapshot-col">
+            <span class="meta-label">Score:</span>
+            <span id="pitch-modal-score" class="score-badge"></span>
+          </div>
+        </div>
+
+        <!-- Issues Detected Banner -->
+        <div class="audit-issues-banner">
+          <h4>⚡ Detected Website Flaws (Pitch Ammunition):</h4>
+          <ul id="pitch-modal-issues-list"></ul>
+        </div>
+
+        <!-- Channel Pitch Tabs -->
+        <div class="pitch-tabs">
+          <button class="pitch-tab-btn active" data-channel="coldEmail">✉️ Cold Email</button>
+          <button class="pitch-tab-btn" data-channel="contactForm">📝 Contact Form (&lt;450ch)</button>
+          <button class="pitch-tab-btn active" data-channel="coldEmail">✉️ Cold Email</button>
+          <button class="pitch-tab-btn" data-channel="contactForm">📝 Contact Form (&lt;450ch)</button>
+          <button class="pitch-tab-btn" data-channel="linkedIn">💼 LinkedIn Note</button>
+          <button class="pitch-tab-btn" data-channel="redditDm">🤖 Reddit DM</button>
+          <button class="pitch-tab-btn" data-channel="nextDoorDm">🏘️ NextDoor DM</button>
+        </div>
+
+        <!-- Pitch Content Area -->
+        <div class="pitch-content-box">
+          <!-- Email Specific Subject Field -->
+          <div id="email-subject-group" class="form-group">
+            <label>Subject Line:</label>
+            <input type="text" id="pitch-input-subject" class="input-text">
+          </div>
+
+          <div class="form-group">
+            <label id="pitch-content-label">Outreach Message Body:</label>
+            <textarea id="pitch-input-body" class="input-textarea" rows="7"></textarea>
+          </div>
+
+          <div class="pitch-meta-bar">
+            <span id="char-counter" class="char-count">0 characters</span>
+            <span id="pitch-modal-plan" class="model-badge"></span>
+            <span id="ai-model-tag" class="model-badge">AI: LM Studio</span>
+          </div>
+        </div>
+
+        <!-- Lead Notes & Customization -->
+        <div class="form-group" style="margin-top:12px;">
+          <label>Internal Lead Notes:</label>
+          <input type="text" id="pitch-input-notes" class="input-text" placeholder="Add follow-up notes, call remarks, or owner details...">
+        </div>
+      </div>
+
+      <div class="modal-footer" style="flex-wrap:wrap; gap:8px;">
+        <button id="btn-regenerate-pitch" class="btn btn-secondary">
+          🤖 Regenerate (LM Studio)
+        </button>
+        <button id="btn-copy-pitch" class="btn btn-secondary">
+          📋 Copy Text
+        </button>
+        <button id="btn-open-target-channel" class="btn btn-secondary" title="Open the prospect's contact page with the pitch copied">
+          🔗 Copy & Open Target Page
+        </button>
+        <button id="btn-dispatch-email" class="btn btn-primary">
+          ✉️ Send from My Account
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Quick URL Audit Modal -->
+  <div id="modal-quick-url" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>⚡ Quick Website Tech Audit & AI Scoring</h2>
+        <button class="btn-close-modal" data-close="modal-quick-url">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Enter any business website URL. The engine will inspect CMS, test load speed (TTFB), extract contacts, score the lead, and draft multi-channel pitches via LM Studio.</p>
+        <div class="form-group">
+          <label>Website URL *</label>
+          <input type="text" id="quick-input-url" class="input-text" placeholder="https://example-business.co.uk">
+        </div>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Company / Brand Name (Optional)</label>
+            <input type="text" id="quick-input-company" class="input-text" placeholder="Auto-detected if blank">
+          </div>
+          <div class="form-group col-6">
+            <label>Niche / Industry (Optional)</label>
+            <input type="text" id="quick-input-niche" class="input-text" placeholder="e.g. Luxury Clinic, Joinery">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-close-modal" data-close="modal-quick-url">Cancel</button>
+        <button id="btn-submit-quick-url" class="btn btn-primary">
+          🔍 Audit & Score Lead
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Niche Discovery Modal -->
+  <div id="modal-discover-niche" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>🔍 Niche & Location Lead Discovery</h2>
+        <button class="btn-close-modal" data-close="modal-discover-niche">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Search the web for businesses in any industry and geography. The engine will discover domains, audit each for WordPress/Wix bottlenecks, and queue them for outreach.</p>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Industry / Niche *</label>
+            <input type="text" id="niche-input-niche" class="input-text" placeholder="e.g. HVAC, Plumbers, Med Spas, Lawyers, Dentists, Mechanics">
+          </div>
+          <div class="form-group col-6">
+            <label>Target Location / City / Country *</label>
+            <input type="text" id="niche-input-location" class="input-text" placeholder="e.g. Miami FL, New York, London, Toronto, Los Angeles">
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top:-6px; margin-bottom:12px;">
+          <label style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">🌍 Popular Target Locations (Click to Auto-Fill):</label>
+          <div class="quick-chips quick-location-chips">
+            <button type="button" class="btn-chip" data-loc="Miami, FL">🇺🇸 Miami FL</button>
+            <button type="button" class="btn-chip" data-loc="New York, NY">🇺🇸 New York NY</button>
+            <button type="button" class="btn-chip" data-loc="Los Angeles, CA">🇺🇸 Los Angeles CA</button>
+            <button type="button" class="btn-chip" data-loc="Dallas, TX">🇺🇸 Dallas TX</button>
+            <button type="button" class="btn-chip" data-loc="Chicago, IL">🇺🇸 Chicago IL</button>
+            <button type="button" class="btn-chip" data-loc="Austin, TX">🇺🇸 Austin TX</button>
+            <button type="button" class="btn-chip" data-loc="London, UK">🇬🇧 London UK</button>
+            <button type="button" class="btn-chip" data-loc="Manchester, UK">🇬🇧 Manchester UK</button>
+            <button type="button" class="btn-chip" data-loc="Toronto, ON, Canada">🇨🇦 Toronto Canada</button>
+            <button type="button" class="btn-chip" data-loc="Vancouver, BC, Canada">🇨🇦 Vancouver Canada</button>
+            <button type="button" class="btn-chip" data-loc="Sydney, Australia">🇦🇺 Sydney AU</button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top:-6px; margin-bottom:14px;">
+          <label style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">💼 High-Converting Business Niches (Click to Auto-Fill):</label>
+          <div class="quick-chips quick-niche-chips">
+            <button type="button" class="btn-chip" data-niche="HVAC and Air Conditioning Repair">❄️ HVAC & AC</button>
+            <button type="button" class="btn-chip" data-niche="Emergency Plumbers and Heating">🔧 Plumbers</button>
+            <button type="button" class="btn-chip" data-niche="Roofing and Siding Contractors">🏠 Roofers</button>
+            <button type="button" class="btn-chip" data-niche="Auto Repair and Mechanics">🚗 Auto Repair</button>
+            <button type="button" class="btn-chip" data-niche="Med Spa and Botox Clinic">💆 Med Spa & Aesthetics</button>
+            <button type="button" class="btn-chip" data-niche="Personal Injury Lawyers and Attorneys">⚖️ Lawyers</button>
+            <button type="button" class="btn-chip" data-niche="Cosmetic Dentistry and Dental Clinic">🦷 Cosmetic Dentists</button>
+            <button type="button" class="btn-chip" data-niche="General Contractor and Home Remodeling">🔨 Remodeling</button>
+            <button type="button" class="btn-chip" data-niche="Electricians and Wiring">⚡ Electricians</button>
+            <button type="button" class="btn-chip" data-niche="Real Estate Agents and Realtors">🏢 Real Estate</button>
+            <button type="button" class="btn-chip" data-niche="Landscaping and Lawn Care">🌿 Landscaping</button>
+            <button type="button" class="btn-chip" data-niche="Pool Service and Maintenance">🏊 Pool Care</button>
+            <button type="button" class="btn-chip" data-niche="Barbershop and Hair Salon">✂️ Barbers</button>
+            <button type="button" class="btn-chip" data-niche="Independent Cafe and Coffee Shop">☕ Cafes</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Number of Prospects to Find</label>
+            <select id="niche-input-limit" class="select-dropdown" style="width:100%;">
+              <option value="5">5 Prospects (Fast)</option>
+              <option value="10">10 Prospects (Standard)</option>
+              <option value="15" selected>15 Prospects (Deep)</option>
+              <option value="25">25 Prospects (Bulk)</option>
+            </select>
+          </div>
+          <div class="form-group col-6">
+            <label>Contact Discovery Requirement</label>
+            <select id="niche-input-contact-filter" class="select-dropdown" style="width:100%;">
+              <option value="any" selected>👥 Any Contact (Email OR Phone)</option>
+              <option value="email_only">✉️ Verified Email Only</option>
+              <option value="phone_only">📞 Phone Number Only</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-close-modal" data-close="modal-discover-niche">Cancel</button>
+        <button id="btn-submit-discover-niche" class="btn btn-primary">
+          🚀 Start Lead Discovery
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. CSV Import Modal -->
+  <div id="modal-import-csv" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>📥 Import Leads from CSV / Spreadsheet</h2>
+        <button class="btn-close-modal" data-close="modal-import-csv">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Paste your CSV content below or upload a file. Columns supported: <code>Company Name</code>, <code>Website</code>, <code>Email</code>, <code>Phone</code>, <code>Niche</code>, <code>Location</code>, <code>LinkedIn</code>, <code>Notes</code>.</p>
+        <div class="form-group">
+          <input type="file" id="csv-file-input" accept=".csv,text/csv" class="file-input">
+        </div>
+        <div class="form-group">
+          <label>Or Paste Raw CSV Data:</label>
+          <textarea id="csv-text-input" class="input-textarea" rows="6" placeholder="Company Name, Website, Email, Phone, Niche, Location&#10;Acme Studio, https://acmestudio.co.uk, info@acmestudio.co.uk, +44 20 7000 0000, Architects, London"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-close-modal" data-close="modal-import-csv">Cancel</button>
+        <button id="btn-submit-import-csv" class="btn btn-primary">
+          📥 Import Leads
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. JSON Backup & Restore Modal -->
+  <div id="modal-backup-json" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>💾 JSON Backup & Lead Sheet Restore</h2>
+        <button class="btn-close-modal" data-close="modal-backup-json">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-alert">
+          <strong>Persistent Disk Storage:</strong><br>
+          All leads are saved automatically to disk in <code>data/leads.json</code> in real time. You can also export a full JSON backup file or restore from a previous snapshot below.
+        </div>
+
+        <h3 class="section-title">📤 1-Click Export Full JSON Backup</h3>
+        <div style="display:flex; gap:10px; margin-bottom:20px;">
+          <button id="btn-download-json-backup" class="btn btn-primary" style="flex:1;">
+            💾 Download Full JSON Backup (.json)
+          </button>
+          <button id="btn-download-csv-export" class="btn btn-secondary" style="flex:1;">
+            📊 Download CSV Spreadsheet (.csv)
+          </button>
+        </div>
+
+        <h3 class="section-title">📥 Restore Leads from JSON Backup</h3>
+        <div class="form-group">
+          <label>Select JSON Backup File:</label>
+          <input type="file" id="json-file-input" accept=".json,application/json" class="file-input">
+        </div>
+        <div class="form-group">
+          <label>Or Paste Raw JSON Backup:</label>
+          <textarea id="json-text-input" class="input-textarea" rows="4" placeholder='{"leads": [{"companyName": "Acme", ...}]}'></textarea>
+        </div>
+        <div class="form-group">
+          <label>Restore Action:</label>
+          <select id="json-restore-mode" class="select-dropdown" style="width:100%;">
+            <option value="merge" selected>Merge with current leads (Don't overwrite existing)</option>
+            <option value="replace">Replace entire lead sheet with this backup</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-close-modal" data-close="modal-backup-json">Cancel</button>
+        <button id="btn-submit-restore-json" class="btn btn-primary">
+          📂 Restore JSON Leads
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. Settings Modal -->
+  <div id="modal-settings" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog modal-large">
+      <div class="modal-header">
+        <h2>⚙️ Settings & Outreach Account Connections</h2>
+        <button class="btn-close-modal" data-close="modal-settings">×</button>
+      </div>
+      <div class="modal-body">
+        <!-- Outreach Accounts Setup -->
+        <h3 class="section-title">✉️ Your Outbound Email Account (Send from your real address)</h3>
+        <p class="modal-desc" style="margin-bottom:10px;">
+          Configure your email account below so outgoing pitches are sent directly from your address (e.g. Gmail App Password, ProtonMail Bridge, Outlook, or your custom domain).
+        </p>
+
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Sender Name</label>
+            <input type="text" id="settings-sender-name" class="input-text" placeholder="Evan">
+          </div>
+          <div class="form-group col-6">
+            <label>Sender Email Address</label>
+            <input type="text" id="settings-from-email" class="input-text" placeholder="your-sending-address">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>SMTP Host (e.g. smtp.gmail.com, 127.0.0.1 for Proton, smtp.office365.com)</label>
+            <input type="text" id="settings-smtp-host" class="input-text" placeholder="smtp.gmail.com">
+          </div>
+          <div class="form-group col-6">
+            <label>SMTP Port (587 for TLS, 465 for SSL, 1025 for Proton Bridge)</label>
+            <input type="number" id="settings-smtp-port" class="input-text" value="587">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Account Username / Email</label>
+            <input type="text" id="settings-smtp-user" class="input-text" placeholder="your-email@domain.com">
+          </div>
+          <div class="form-group col-6">
+            <label>Account Password / App Password</label>
+            <input type="password" id="settings-smtp-pass" class="input-text" placeholder="••••••••••••">
+          </div>
+        </div>
+
+        <div style="display:flex; gap:10px; align-items:center; margin-bottom:18px;">
+          <input type="text" id="settings-test-email-target" class="input-text" placeholder="Enter recipient email to test..." style="flex:1;">
+          <button id="btn-test-email-send" class="btn btn-secondary">
+            📨 Send Test Email
+          </button>
+        </div>
+
+        <!-- AI Brain Config (multi-provider) -->
+        <h3 class="section-title">🤖 AI Brain — Groq · Claude · LM Studio</h3>
+        <div class="form-group">
+          <label>Active Provider</label>
+          <select id="settings-ai-provider" class="select-dropdown" style="width:100%;">
+            <option value="auto">Auto — Groq → Claude → LM Studio (recommended)</option>
+            <option value="groq">Groq (cloud, free tier)</option>
+            <option value="claude">Claude (Anthropic)</option>
+            <option value="lmstudio">LM Studio (local only)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Groq API key <span style="opacity:.6">(console.groq.com/keys)</span></label>
+            <input type="password" id="settings-groq-key" class="input-text" placeholder="gsk_…" autocomplete="off">
+          </div>
+          <div class="form-group col-6">
+            <label>Groq model</label>
+            <input type="text" id="settings-groq-model" class="input-text" placeholder="llama-3.3-70b-versatile">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Claude API key <span style="opacity:.6">(optional)</span></label>
+            <input type="password" id="settings-claude-key" class="input-text" placeholder="sk-ant-…" autocomplete="off">
+          </div>
+          <div class="form-group col-6">
+            <label>Claude model</label>
+            <input type="text" id="settings-claude-model" class="input-text" placeholder="claude-sonnet-4-5">
+          </div>
+        </div>
+        <div class="form-group">
+          <label>LM Studio API Endpoint URL (local fallback)</label>
+          <input type="text" id="settings-lmstudio-url" class="input-text" value="http://127.0.0.1:1234/v1">
+        </div>
+        <div class="form-group">
+          <label>Selected LM Studio Model</label>
+          <select id="settings-lmstudio-model" class="select-dropdown" style="width:100%;">
+            <option value="">Auto-Detect Loaded Model (Default)</option>
+          </select>
+        </div>
+        <p style="opacity:.55; font-size:11.5px; margin:4px 0 0;">Keys are stored on THIS machine only (settings.json / env vars) — they are never synced to the site or written into pitches.</p>
+
+        <!-- Autopilot Config -->
+        <h3 class="section-title" style="margin-top:16px;">⚡ Autopilot Lead Hunting & Outreach Rules</h3>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Autopilot Contact Discovery Requirement</label>
+            <select id="settings-autopilot-contact-filter" class="select-dropdown" style="width:100%;">
+              <option value="any">👥 Both Phone Numbers & Emails (Any Contact)</option>
+              <option value="email_only">✉️ Verified Emails Only (Discard sites without emails)</option>
+              <option value="phone_only">📞 Phone Numbers Only (For cold calling / SMS)</option>
+            </select>
+          </div>
+          <div class="form-group col-6">
+            <label>Minimum Lead Score Threshold (1-100)</label>
+            <input type="number" id="settings-min-score" class="input-text" min="1" max="100" value="70">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Max Leads Processed Per Run</label>
+            <input type="number" id="settings-max-daily" class="input-text" min="1" max="100" value="25">
+          </div>
+          <div class="form-group col-6" style="display:flex; align-items:center; margin-top:22px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; font-size:13px;">
+              <input type="checkbox" id="settings-autopilot-auto-email" checked style="width:18px; height:18px; accent-color:var(--accent);">
+              <span>⚡ Auto-Dispatch Outbound Emails (if Score &ge; Min)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Outreach Channels Explanation -->
+        <h3 class="section-title" style="margin-top:16px;">📡 Omnichannel Pitches — One Outbox</h3>
+        <div class="info-alert">
+          <strong>How outreach works in this build:</strong><br>
+          • <strong>Email = the only channel that SENDS:</strong> "Send from My Account" delivers through your configured Gmail/SMTP. No SMTP configured? It opens your mail client pre-filled instead.<br>
+          • <strong>LinkedIn / Contact Form / Reddit / NextDoor = copy-assist:</strong> the engine writes the pitch; "Copy &amp; Open Target Page" copies it and opens the prospect's profile/form for YOU to paste — zero automation, zero ban risk. Sending just logs the touchpoint.<br>
+          • Every channel's pitch is plan-matched (Offer #1 / #2 / #3) and placeholder-checked.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-test-lmstudio" class="btn btn-secondary">
+          🔌 Test LM Studio
+        </button>
+        <button id="btn-save-settings" class="btn btn-primary">
+          💾 Save All Settings
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Scripts -->
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

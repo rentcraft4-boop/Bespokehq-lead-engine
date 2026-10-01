@@ -1,0 +1,430 @@
+/**
+ * BeSpokeHQ Lead Engine — rebrand & safety test suite.
+ * Run from the project root:  node test/rebrand.test.mjs
+ *
+ * Covers: brand grep-gate, plan matching, fallback templates, placeholder abort,
+ * unreachable-site honesty, LinkedIn removal, server API smoke (boot, create,
+ * score via fallback engine, CLIENT_LAUNCH outreach, cross-origin guard).
+ */
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+process.chdir(ROOT);
+
+const require2 = createRequire(path.join(ROOT, 'package.json'));
+let passed = 0, failed = 0;
+function ok(name, fn) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failed++; console.error(`  ✗ ${name}\n    ${e.message}`); }
+}
+async function okAsync(name, fn) {
+  try { await fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failed++; console.error(`  ✗ ${name}\n    ${e.message}`); }
+}
+
+/* ═══════════════ 1. BRAND GREP GATE ═══════════════ */
+console.log('\n── 1. Brand gate: zero SHIFT-era strings ──');
+const brandFiles = ['server.js', 'services/db.js', 'services/lmStudio.js', 'services/emailer.js',
+  'services/auditor.js', 'services/discovery.js', 'services/autopilot.js', 'services/bridge.js',
+  'public/index.html', 'public/js/app.js', 'public/js/api.js', 'public/console.html'];
+for (const f of brandFiles) {
+  const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
+  ok(`no rinarto/shifthq in ${f}`, () => {
+    // lines that are the settings MIGRATION DETECTION REGEXES are allowed (they exist to
+    // find and replace old-era values on read); any other occurrence fails the gate.
+    const cleaned = s.split('\n').filter(l => !/\/(rinarto|shifthq)\/i/.test(l)).join('\n');
+    const m = cleaned.match(/rinarto|shifthq/gi);
+    assert(!m, `found: ${m && m.join(',')}`);
+  });
+}
+
+/* ═══════════════ 2. UNIT: plan matching, scoring, templates ═══════════════ */
+console.log('\n── 2. Plan matching + fallback engine ──');
+const lm = require2('./services/lmStudio.js');
+
+const plumber = { // classic Offer #1 lead
+  companyName: 'Smith Plumbing', niche: 'Plumber', location: 'Leeds',
+  contactPerson: 'John Smith', techStack: ['WordPress', 'Divi'], ttfbMs: 3100,
+  performanceScore: 40, email: 'john@smithplumbing.com', issuesDetected: ['Slow TTFB'],
+};
+const healthyCafe = { // fast site + instagram + social niche → Offer #2
+  companyName: 'Brew & Bean', niche: 'Cafe', location: 'Manchester',
+  contactPerson: 'Alice Brown', techStack: ['Custom'], ttfbMs: 640,
+  performanceScore: 82, email: 'hi@brewandbean.com', instagram: 'https://instagram.com/brewandbean',
+};
+const hotelGroup = { // scaling signals → Offer #3
+  companyName: 'Grand Hotels Group', niche: 'Hospitality', location: 'Chicago',
+  contactPerson: 'Maria Lopez', techStack: ['React'], ttfbMs: 900, performanceScore: 75,
+  email: 'maria@grandhotelsgroup.com',
+};
+
+ok('plumber → plan1 (website & care)', () => {
+  const m = lm.matchPlan(plumber);
+  assert.equal(m.plan, 'plan1');
+});
+ok('healthy cafe w/ instagram → plan2 (social engine)', () => {
+  const m = lm.matchPlan(healthyCafe);
+  assert.equal(m.plan, 'plan2');
+});
+ok('hotel group → plan3 (creative suite)', () => {
+  const m = lm.matchPlan(hotelGroup);
+  assert.equal(m.plan, 'plan3');
+});
+ok('no-repitch guard: pitched plan1 → rotates to plan2', () => {
+  const m = lm.matchPlan({ ...plumber, pitchHistory: [{ plan: 'plan1', channel: 'email', at: 'x' }] });
+  assert.equal(m.plan, 'plan2');
+});
+ok('ruleScore: bloaty slow plumber scores HOT-range', () => {
+  const s = lm.ruleScore(plumber, 'plan1');
+  assert.equal(s, 100 - 4, `got ${s}`); // 70+15+10+5 = 100 → cap 96
+});
+ok('plan3 score respects no-email penalty', () => {
+  const s = lm.ruleScore({ ...hotelGroup, email: '' }, 'plan3');
+  assert.equal(s, 60, `got ${s}`);
+});
+
+const fb1 = lm.generateSmartFallback(plumber);
+ok('fallback plan1 email: BeSpokeHQ offer, Evan sign-off, real numbers', () => {
+  const b = fb1.pitches.coldEmail.body;
+  assert(b.includes('$1,000 build + $200/month care plan'), 'missing plan1 pricing');
+  assert(b.includes('3.1s'), 'missing measured TTFB');
+  assert(b.includes('WordPress'), 'missing stack mention');
+  assert(b.includes('Founder, BeSpokeHQ · bespoke-hq.com'), 'missing sign-off');
+  assert(!/shifthq|rinarto/i.test(b), 'SHIFT residue!');
+});
+ok('fallback plan2 email: engine pricing + shoots + 90-day CTA', () => {
+  const b = lm.generateSmartFallback(healthyCafe).pitches.coldEmail.body;
+  assert(b.includes('$2,500/month'), 'missing plan2 pricing');
+  assert(b.includes('2 on-location shoots'), 'missing shoots');
+  assert(b.includes('90-day content plan'), 'missing CTA');
+});
+ok('fallback plan3 email: from $5,000/month + squad framing', () => {
+  const b = lm.generateSmartFallback(hotelGroup).pitches.coldEmail.body;
+  assert(b.includes('$5,000/month'), 'missing plan3 pricing');
+  assert(b.includes('creative department'), 'missing positioning');
+});
+ok('all fallback pitches: clean, plan-matched, incl. LinkedIn note', () => {
+  for (const lead of [plumber, healthyCafe, hotelGroup]) {
+    const r = lm.generateSmartFallback(lead);
+    assert(!lm.hasUnresolvedPlaceholders(r.pitches.coldEmail.body), 'unresolved {} in email');
+    assert(!lm.hasUnresolvedPlaceholders(r.pitches.contactForm), 'unresolved {} in form pitch');
+    assert(r.pitches.coldEmail.body.length < 1600, 'email too long');
+    assert(r.pitches.contactForm.length <= 450, 'form pitch over 450 chars');
+    assert(r.pitches.linkedIn && r.pitches.linkedIn.length <= 320, 'LinkedIn note missing/overlong');
+    assert(r.pitches.linkedIn.includes('Evan, BeSpokeHQ'), 'LinkedIn note unsigned');
+    assert(!lm.hasUnresolvedPlaceholders(r.pitches.linkedIn), 'unresolved {} in LinkedIn note');
+  }
+});
+ok('privacy: fallback never echoes the full contact name', () => {
+  const b = fb1.pitches.coldEmail.body;
+  assert(b.includes('Hi John'), 'first name greeting missing');
+  assert(!b.includes('John Smith'), 'FULL name leaked into pitch');
+});
+ok('placeholder abort: send-time gate refuses unresolved text', () => {
+  const emailer = require2('./services/emailer.js');
+  assert.throws(() => emailer.resolveAndCheck('Hi {FirstName} at [Company], {mystery} token', plumber),
+    /unresolved placeholder/i);
+});
+ok('legacy {Name} tokens resolve cleanly', () => {
+  const emailer = require2('./services/emailer.js');
+  const out = emailer.resolveAndCheck('Hi {Name} — {Company} can load in under a second. — {senderName}', plumber);
+  assert.equal(out, 'Hi John — Smith Plumbing can load in under a second. — Evan');
+});
+
+/* ═══════════════ 3. UNREACHABLE HONESTY (auditor unit) ═══════════════ */
+console.log('\n── 3. No fabricated audits ──');
+const auditor = require2('./services/auditor.js');
+ok('createMockAudit replaced by honest marker', async () => {
+  const r = await auditor.auditWebsite('https://this-domain-cannot-exist-bhq.invalid');
+  assert.equal(r.unreachable, true, 'expected unreachable marker');
+  assert(!r.ttfbMs && !r.performanceScore, 'fabricated metrics present!');
+});
+
+/* ═══════════════ 4. SERVER INTEGRATION ═══════════════ */
+console.log('\n── 4. Server integration (boots on 127.0.0.1:5099) ──');
+const BASE = 'http://127.0.0.1:5099';
+fs.writeFileSync(path.join(ROOT, 'data/leads.json'), '[]');
+fs.writeFileSync(path.join(ROOT, 'data/settings.json'), '{}');
+fs.writeFileSync(path.join(ROOT, 'data/contacted_domains.json'), '[]');
+
+const server = spawn('node', ['server.js'], {
+  cwd: ROOT, env: { ...process.env, PORT: '5099', NODE_ENV: 'test', AUTH_OFF: '1' },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let serverLog = '';
+server.stdout.on('d', () => {});
+server.stdout.on('data', d => { serverLog += d; });
+server.stderr.on('data', d => { serverLog += d; });
+
+async function waitUp(ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try { const r = await fetch(`${BASE}/api/status`); if (r.ok) return; } catch {}
+    await new Promise(r => setTimeout(r, 300));
+  }
+  throw new Error('server did not start: ' + serverLog.slice(-400));
+}
+
+try {
+  await okAsync('server boots (loopback bind, rebranded log)', async () => {
+    await waitUp();
+    assert(/BeSpokeHQ Lead Engine/.test(serverLog), 'wrong boot log');
+    assert(/127\.0\.0\.1/.test(serverLog), 'not bound to loopback');
+  });
+
+  await okAsync('status endpoint is BeSpokeHQ', async () => {
+    const r = await (await fetch(`${BASE}/api/status`)).json();
+    const s = JSON.stringify(r);
+    assert(!/rinarto|shifthq/i.test(s), 'SHIFT residue in status');
+  });
+
+  await okAsync('create lead → auto-matched plan1 + fallback pitch (LM offline)', async () => {
+    const r = await (await fetch(`${BASE}/api/leads`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(plumber),
+    })).json();
+    assert(r.ok !== false && r.lead, JSON.stringify(r).slice(0, 200));
+    global.__leadId = r.lead.id;
+  });
+
+  await okAsync('audit-and-score: fallback pitch stored, plan badge data set', async () => {
+    const r = await (await fetch(`${BASE}/api/leads/${global.__leadId}/audit-and-score`, { method: 'POST' })).json();
+    assert(r.ok !== false, JSON.stringify(r).slice(0, 200));
+    const lead = r.lead;
+    assert.equal(lead.recommendedPlan, 'plan1', JSON.stringify(lead).slice(0, 200));
+    assert(/Rule Generator/.test(lead.aiModelUsed || ''), 'model tag missing');
+    assert(lead.pitches.coldEmail.body.includes('$1,000 build + $200/month care plan'));
+    assert(lead.pitches.coldEmail.body.includes('Founder, BeSpokeHQ'));
+    assert(lead.pitches.linkedIn && lead.pitches.linkedIn.includes('Evan, BeSpokeHQ'), 'LinkedIn note not stored');
+  });
+
+  await okAsync('outreach (no SMTP) → CLIENT_LAUNCH + pitchHistory recorded', async () => {
+    const r = await (await fetch(`${BASE}/api/leads/${global.__leadId}/outreach`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ channel: 'Email' }),
+    })).json();
+    assert.equal(r.result.mode, 'CLIENT_LAUNCH', JSON.stringify(r).slice(0, 200));
+    assert.equal(r.result.lead.status, 'Outreach Sent');
+    assert.equal(r.result.lead.pitchHistory.length, 1);
+    assert.equal(r.result.lead.pitchHistory[0].plan, 'plan1');
+    const mailto = decodeURIComponent(r.result.mailtoUrl);
+    assert(mailto.includes('Founder, BeSpokeHQ'), 'mailto body not BeSpokeHQ');
+  });
+
+  await okAsync('LinkedIn channel = manual assist log (never a real send)', async () => {
+    const r = await (await fetch(`${BASE}/api/leads/${global.__leadId}/outreach`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ channel: 'LinkedIn' }),
+    })).json();
+    assert(r.ok === true, JSON.stringify(r).slice(0, 200));
+    assert.equal(r.result.mode, 'MANUAL_DISPATCH_LOGGED', 'LinkedIn must never really send');
+    assert.equal(r.result.lead.channelUsed, 'LinkedIn');
+  });
+
+  await okAsync('cross-origin requests are rejected (localhost CSRF guard)', async () => {
+    const r = await fetch(`${BASE}/api/leads/clear-all`, {
+      method: 'POST', headers: { 'origin': 'http://evil.example' },
+    });
+    assert.equal(r.status, 403, 'cross-origin clear-all was NOT blocked!');
+    const still = await (await fetch(`${BASE}/api/leads`)).json();
+    assert(Array.isArray(still.leads) && still.leads.length >= 1, 'leads were wiped by cross-origin call');
+  });
+
+  await okAsync('discover unreachable site → honest Unreachable lead, never scored', async () => {
+    const r = await (await fetch(`${BASE}/api/discover/url`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://this-domain-cannot-exist-bhq.invalid', niche: 'Test', location: 'Nowhere' }),
+    })).json();
+    assert(r.ok !== false && r.lead, JSON.stringify(r).slice(0, 300));
+    assert.equal(r.lead.status, 'Unreachable');
+    assert(!(r.lead.pitches && r.lead.pitches.coldEmail && r.lead.pitches.coldEmail.body), 'unreachable lead got a pitch!');
+  });
+
+  await okAsync('unreachable lead can never be emailed', async () => {
+    const leadsWrap = await (await fetch(`${BASE}/api/leads`)).json();
+    const bad = (leadsWrap.leads || []).find(l => l.status === 'Unreachable');
+    assert(bad, 'no Unreachable lead present');
+    const r = await fetch(`${BASE}/api/leads/${bad.id}/outreach`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ channel: 'Email' }),
+    });
+    const b = await r.json();
+    assert(r.status >= 400, 'email to Unreachable lead was allowed!');
+    assert(/Unreachable/.test(b.error || ''));
+  });
+
+  await okAsync('console v3: single-app sidebar absorbs the CRM', async () => {
+    const home = await (await fetch(`${BASE}/`)).text();
+    for (const needle of ['view-dashboard', 'view-leads', 'view-outreach', 'view-analytics', 'view-hunter', 'view-settings', 'view-guide', 'BespokeCharts', 'activity-list', 'bulkbar', 'Lead Console']) {
+      assert(home.includes(needle), `console v3 missing: ${needle}`);
+    }
+    assert(!/Advanced CRM/.test(home), 'stale Advanced CRM hand-off link still present');
+    for (const banned of ['set-groq-key', 'set-claude-key', 'set-smtp-pass', 'set-ingest-secret', 'set-smtp-host', 'set-ai-provider']) {
+      assert(!home.includes(banned), `secret/config editor leaked into console settings: ${banned}`);
+    }
+    const cfg = await (await fetch(`${BASE}/api/settings`)).json();
+    assert(cfg.settings.eff && typeof cfg.settings.eff.smtpConfigured === 'boolean', 'eff config summary missing');
+  });
+
+  await okAsync('console at / · CRM at /crm', async () => {
+    const home = await (await fetch(`${BASE}/`)).text();
+    assert(/Lead Console/.test(home) && /BeSpokeHQ/.test(home), '/ does not serve the console');
+    const crm = await (await fetch(`${BASE}/crm`)).text();
+    assert(/SHIFT/.test(crm) === false, 'CRM page has brand residue');
+    assert(/app-header|lead-grid|crm/i.test(crm) || crm.includes('Advanced'), '/crm does not serve the CRM');
+  });
+
+  await okAsync('activity feed: events recorded and served', async () => {
+    const r = await (await fetch(`${BASE}/api/activity`)).json();
+    assert(r.ok && Array.isArray(r.events) && r.events.length >= 1, 'no events: ' + JSON.stringify(r).slice(0, 150));
+    assert(r.events.some((e) => e.type === 'lead'), 'lead event missing');
+    assert(r.events.every((e) => e.t && e.type && e.text), 'malformed event shape');
+  });
+
+  await okAsync('stats + settings survive rebrand', async () => {
+    const statsWrap = await (await fetch(`${BASE}/api/stats`)).json();
+    assert(typeof statsWrap.stats?.total === 'number' && statsWrap.stats.total >= 2, JSON.stringify(statsWrap).slice(0, 150));
+    const settings = await (await fetch(`${BASE}/api/settings`)).json();
+    const s = JSON.stringify(settings);
+    assert(!/rinarto|shifthq/i.test(s), 'SHIFT residue in settings API');
+  });
+
+  await okAsync('secrets never leak via API; blank save keeps stored keys', async () => {
+    const clue = 'TOPSECRET-leakcheck';
+    const post = (body) => fetch(`${BASE}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    await post({ smtp: { host: 'smtp.gmail.com', port: 587, user: 'evan@gmail.com', pass: clue }, aiKeys: { groq: clue } });
+    const g1 = await (await fetch(`${BASE}/api/settings`)).json();
+    assert(!JSON.stringify(g1).includes(clue), 'stored secret leaked via GET /api/settings');
+    assert(g1.settings.smtp.passSource === 'saved' && g1.settings.aiKeys.groqSource === 'saved', 'source flags missing');
+    await post({ smtp: { host: 'smtp.gmail.com' }, aiKeys: {} });
+    const g2 = await (await fetch(`${BASE}/api/settings`)).json();
+    assert(g2.settings.smtp.passSource === 'saved' && g2.settings.aiKeys.groqSource === 'saved', 'blank save wiped stored secrets');
+    await post({ smtp: { pass: 'scrubbed' }, aiKeys: { groq: 'scrubbed' } });
+  });
+
+console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-closed SMTP) ──');
+{
+  const { spawn: sp } = await import('node:child_process');
+  const AUTH_PORT = 5231; const BASE2 = `http://127.0.0.1:${AUTH_PORT}`;
+  const env2 = { ...process.env, PORT: String(AUTH_PORT), NODE_ENV: 'test', AUTH_DEV_OTP: '1',
+    ADMIN_EMAILS: 'anubhavtiwari4004@gmail.com,evan595404@gmail.com', GROQ_API_KEY: '', SMTP_HOST: '', SMTP_PASS: '', INGEST_URL: '' };
+  const child = sp('node', ['server.js'], { env: env2, stdio: ['ignore', 'pipe', 'pipe'] });
+  let logs2 = '';
+  child.stdout.on('data', (d) => { logs2 += d; });
+  child.stderr.on('data', (d) => { logs2 += d; });
+  // wait for boot deterministically (health is the open canary route)
+  let up = false;
+  for (let i = 0; i < 40 && !up; i++) {
+    try { up = (await fetch(`http://127.0.0.1:${AUTH_PORT}/api/health`)).status === 200; } catch { await new Promise((r) => setTimeout(r, 250)); }
+  }
+  assert(up, 'auth server never came up');
+  try {
+    const jar = {};
+    const post2 = (p, body) => fetch(BASE2 + p, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(jar.cookie ? { Cookie: jar.cookie } : {}) }, body: JSON.stringify(body || {}) });
+    const get2 = (p) => fetch(BASE2 + p, { headers: jar.cookie ? { Cookie: jar.cookie } : {} });
+
+    await okAsync('logged-out: APIs 401, pages redirect, health stays open', async () => {
+      assert((await get2('/api/leads')).status === 401, '/api/leads must be 401 signed out');
+      const h = await get2('/api/health'); assert(h.status === 200, 'health must stay open');
+      const pg = await fetch(BASE2 + '/', { redirect: 'manual' }); const loc = pg.headers.get('location') || '';
+      assert(pg.status >= 300 && pg.status < 400 && loc.includes('/login'), '/ must redirect to /login, got ' + pg.status + ' ' + loc);
+      assert((await get2('/login')).status === 200, 'login page must serve');
+    });
+
+    await okAsync('wrong password → generic 401, no account enumeration', async () => {
+      const r = await post2('/api/auth/login', { email: 'anubhavtiwari4004@gmail.com', password: 'totally-wrong' });
+      assert(r.status === 401, 'expected 401, got ' + r.status);
+      const j = await r.json();
+      assert(!/exist|unknown|no such|not found/i.test(j.error), 'error leaks account existence: ' + j.error);
+    });
+
+    await okAsync('seeded admin + default password → OTP step (dev code in test mode)', async () => {
+      const r = await post2('/api/auth/login', { email: 'anubhavtiwari4004@gmail.com', password: 'Admin@123' });
+      const j = await r.json();
+      assert(j.ok && j.step === 'otp' && /^\d{6}$/.test(j.devCode || ''), 'otp step broken: ' + JSON.stringify(j).slice(0, 140));
+      jar.otpEmail = 'anubhavtiwari4004@gmail.com'; jar.devCode = j.devCode;
+    });
+
+    await okAsync('wrong OTP → attempts countdown; right OTP → session + mustChange', async () => {
+      const bad = await post2('/api/auth/verify', { email: jar.otpEmail, code: '000000' });
+      assert(bad.status === 400, 'wrong code must 400');
+      const bj = await bad.json(); assert(/attempt/.test(bj.error), 'no attempts-left hint: ' + bj.error);
+      const good = await post2('/api/auth/verify', { email: jar.otpEmail, code: jar.devCode });
+      assert(good.status === 200, 'good code failed: ' + good.status);
+      const sc = good.headers.get('set-cookie') || '';
+      assert(/bq_engine_session=/.test(sc) && /HttpOnly/i.test(sc), 'session cookie missing/Not HttpOnly');
+      jar.cookie = sc.split(';')[0];
+      const me = await (await get2('/api/auth/me')).json();
+      assert(me.ok && me.email === jar.otpEmail && me.mustChange === true, 'me must show mustChange=true');
+    });
+
+    await okAsync('forced change: mismatch + short rejected; good password saved', async () => {
+      assert((await post2('/api/auth/change-password', { password: 'MyNewPass1', password2: 'Different9' })).status === 400, 'mismatch must 400');
+      assert((await post2('/api/auth/change-password', { password: 'short', password2: 'short' })).status === 400, 'short must 400');
+      const g = await post2('/api/auth/change-password', { password: 'MyNewPass1', password2: 'MyNewPass1' });
+      assert(g.status === 200, 'good change failed: ' + g.status);
+    });
+
+    await okAsync('default password dead after change; gated APIs open with session', async () => {
+      assert((await post2('/api/auth/login', { email: jar.otpEmail, password: 'Admin@123' })).status === 401, 'default password still works!');
+      assert((await get2('/api/leads')).status === 200, 'leads with session must 200');
+    });
+
+    await okAsync('single active session: fresh sign-in kills the old cookie', async () => {
+      const l = await (await post2('/api/auth/login', { email: jar.otpEmail, password: 'MyNewPass1' })).json();
+      const v = await post2('/api/auth/verify', { email: jar.otpEmail, code: l.devCode });
+      jar.cookie2 = (v.headers.get('set-cookie') || '').split(';')[0];
+      const oldS = await fetch(BASE2 + '/api/leads', { headers: { Cookie: jar.cookie } });
+      const newS = await fetch(BASE2 + '/api/leads', { headers: { Cookie: jar.cookie2 } });
+      assert(oldS.status === 401 && newS.status === 200, 'old session must die when a new one starts');
+      jar.cookie = jar.cookie2;
+    });
+
+    await okAsync('admin management: add + duplicate-block + list + self-reset 403 + SMTP-down reset fails closed', async () => {
+      assert((await post2('/api/admins', { email: 'evan595404@gmail.com' })).status === 400, 'duplicate must 400');
+      assert((await post2('/api/admins', { email: 'fresh.admin@gmail.com' })).status === 200, 'add admin failed');
+      const list = await (await get2('/api/admins')).json();
+      assert(list.admins.length === 3 && list.admins.some((a) => a.email === 'fresh.admin@gmail.com'), 'admin list wrong: ' + JSON.stringify(list.admins));
+      assert((await post2('/api/admins/reset', { email: jar.otpEmail })).status === 403, 'self-reset must 403');
+      const rs = await post2('/api/admins/reset', { email: 'fresh.admin@gmail.com' });
+      assert(rs.status === 503, 'reset with SMTP down must fail closed (503), got ' + rs.status);
+    });
+
+    await okAsync('second seeded admin signs in on default password + OTP', async () => {
+      const l = await (await post2('/api/auth/login', { email: 'evan595404@gmail.com', password: 'Admin@123' })).json();
+      assert(l.ok && l.step === 'otp', 'second admin login failed: ' + JSON.stringify(l).slice(0, 140));
+      assert((await post2('/api/auth/verify', { email: 'evan595404@gmail.com', code: l.devCode })).status === 200, 'second admin verify failed');
+    });
+
+    await okAsync('logout ends the session for real', async () => {
+      await post2('/api/auth/logout', {});
+      assert((await get2('/api/leads')).status === 401, 'session must be dead after logout');
+    });
+
+    await okAsync('boot log: both admins seeded', () => {
+      assert(/\[auth\] seeded 2 admin/.test(logs2), 'seed log missing: ' + logs2.slice(-300));
+    });
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
+} finally {
+  server.kill('SIGTERM');
+  await new Promise(r => setTimeout(r, 500));
+  // reset seeds so the delivered folder ships clean
+  fs.writeFileSync(path.join(ROOT, 'data/leads.json'), '[]');
+  fs.writeFileSync(path.join(ROOT, 'data/settings.json'), '{}');
+  fs.writeFileSync(path.join(ROOT, 'data/contacted_domains.json'), '[]');
+  fs.writeFileSync(path.join(ROOT, 'data/users.json'), '[]');
+  fs.writeFileSync(path.join(ROOT, 'data/activity.json'), '[]');
+}
+
+console.log(`\n══════════ RESULT: ${passed} passed, ${failed} failed ══════════`);
+process.exit(failed ? 1 : 0);
