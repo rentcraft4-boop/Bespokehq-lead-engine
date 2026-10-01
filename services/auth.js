@@ -118,7 +118,7 @@ async function loginStep1(emailRaw, password, ip) {
     if (!sent.ok) {
       user.otpHash = null; user.otpExpires = null;
       db.writeUsers(users);
-      const e = new Error('Sign-in code could not be emailed (SMTP not configured or failed). ' + (sent.error || ''));
+      const e = new Error('Sign-in code could not be emailed (mail not configured or failed). ' + (sent.error || ''));
       e.status = 503;
       throw e;
     }

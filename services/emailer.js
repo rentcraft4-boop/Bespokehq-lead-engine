@@ -48,36 +48,40 @@ function getTransporter() {
 }
 
 /* ── The one mail deliverer everything uses ──
-   Cloud (Render free blocks SMTP ports): BREVO_API_KEY set → Brevo HTTPS API.
-   Local (Mac): SMTP_* (your Gmail app password) as before.
-   Brevo sender must be the email you verified in the Brevo dashboard (6-digit code). */
+   Cloud (Render free blocks SMTP ports): RESEND_API_KEY set → Resend HTTPS API,
+   sending from your VERIFIED domain address (bespoke-hq.com — see DEPLOY.md).
+   Local (Mac): SMTP_* (your Gmail app password) as before. */
 async function deliverMail({ to, subject, text }) {
   const settings = db.getSettings();
   const cfg = getSmtpConfig();
   const fromEmail = cfg.fromEmail || cfg.user;
   const fromName = `${settings.senderName || 'Evan'} | BeSpokeHQ`;
 
-  const brevoKey = (process.env.BREVO_API_KEY || '').trim();
-  if (brevoKey) {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (resendKey) {
     if (!fromEmail) {
-      return { ok: false, error: 'Brevo needs a sender: set SMTP_FROM (the email you verified in the Brevo dashboard).' };
+      return { ok: false, error: 'Resend needs a sender: set SMTP_FROM to the address under your verified domain (e.g. evan@bespoke-hq.com).' };
     }
     try {
-      const res = await axios.post(process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email', {
-        sender: { email: fromEmail, name: fromName },
-        to: [{ email: to }],
+      const res = await axios.post(process.env.RESEND_API_URL || 'https://api.resend.com/emails', {
+        from: `${fromName} <${fromEmail}>`,
+        to: [to],
         subject,
-        textContent: text,
-      }, { timeout: 15000, headers: { 'api-key': brevoKey, 'content-type': 'application/json' } });
-      return { ok: true, via: 'brevo', messageId: res.data && res.data.messageId };
+        text,
+      }, { timeout: 15000, headers: { authorization: `Bearer ${resendKey}`, 'content-type': 'application/json' } });
+      return { ok: true, via: 'resend', messageId: res.data && res.data.id };
     } catch (err) {
-      const reason = err.response ? `HTTP ${err.response.status} ${JSON.stringify(err.response.data).slice(0, 200)}` : err.message;
-      return { ok: false, error: `Brevo send failed: ${reason}` };
+      if (!err.response) return { ok: false, error: `Resend send failed: ${err.message}` };
+      const detail = (err.response.data && err.response.data.message) || JSON.stringify(err.response.data).slice(0, 200);
+      const hint = err.response.status === 403 && /verif|test/i.test(String(detail))
+        ? ' (Your domain is not verified in Resend yet — or you are sending to a non-account address in test mode. Verify bespoke-hq.com in the Resend dashboard.)'
+        : '';
+      return { ok: false, error: `Resend send failed: HTTP ${err.response.status} ${detail}${hint}` };
     }
   }
 
   const transporter = getTransporter();
-  if (!transporter) return { ok: false, error: 'No mail transport configured: set BREVO_API_KEY (cloud) or SMTP_HOST/USER/PASS (local).' };
+  if (!transporter) return { ok: false, error: 'No mail transport configured: set RESEND_API_KEY (cloud) or SMTP_HOST/USER/PASS (local).' };
   try {
     const info = await transporter.sendMail({ from: `"${fromName}" <${fromEmail}>`, to, subject, text });
     return { ok: true, via: 'smtp', messageId: info.messageId };
@@ -149,7 +153,7 @@ async function sendOutreachEmail(leadId, customSubject, customBody, opts = {}) {
   let body = resolveAndCheck(rawBody, lead);
   if (opts.auto && !/reply\s*stop/i.test(body)) body += OPT_OUT;
 
-  const hasTransport = Boolean((process.env.BREVO_API_KEY || '').trim()) || Boolean(getTransporter());
+  const hasTransport = Boolean((process.env.RESEND_API_KEY || '').trim()) || Boolean(getTransporter());
 
   if (hasTransport) {
     const delivered = await deliverMail({ to: lead.email, subject, text: body });

@@ -28,6 +28,6 @@ services:
       - key: SMTP_PASS
         sync: false # Gmail app password (16 chars)
       - key: SMTP_FROM
-        sync: false # same Gmail address (Brevo uses this as the verified sender)
-      - key: BREVO_API_KEY
-        sync: false # REQUIRED on Render: free SMTP ports are blocked → email goes over HTTPS
+        sync: false # your VERIFIED Resend domain address, e.g. evan@bespoke-hq.com
+      - key: RESEND_API_KEY
+        sync: false # REQUIRED on Render: SMTP ports are blocked → email goes over HTTPS
