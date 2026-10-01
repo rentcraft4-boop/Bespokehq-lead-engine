@@ -200,4 +200,4 @@ async function flushAll() {
   await flushDirty();
 }
 
-module.exports = { init, data, scheduleFlush, flushAll };
+module.exports = { init, data, scheduleFlush, flushAll, loadAll };

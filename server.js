@@ -1,5 +1,5 @@
 // .env first — every key (Groq/Claude, site sync, port) lives here and flows everywhere.
-require('dotenv').config();
+require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH || '.env' });
 
 const express = require('express');
 const path = require('path');
@@ -78,6 +78,17 @@ app.post('/api/admins', auth.requireAuth, (req, res) => {
   try { res.json({ ok: true, admin: auth.addAdmin(req.user, req.body.email) }); }
   catch (e) { authErr(res, e); }
 });
+// true "sync with the database": persists pending writes, then re-reads the
+// whole store (TiDB in cloud mode / JSON files locally) so every admin converges.
+app.post('/api/sync', auth.requireAuth, async (req, res) => {
+  try {
+    const r = await db.reload();
+    res.json({ ok: true, leads: r.leads, storage: r.storage });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 app.post('/api/admins/reset', async (req, res) => {
   try { res.json(await auth.resetAdminPassword(req.user, req.body.email)); }
   catch (e) { authErr(res, e); }

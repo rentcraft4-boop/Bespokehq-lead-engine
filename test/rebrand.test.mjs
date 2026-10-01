@@ -153,8 +153,23 @@ fs.writeFileSync(path.join(ROOT, 'data/leads.json'), '[]');
 fs.writeFileSync(path.join(ROOT, 'data/settings.json'), '{}');
 fs.writeFileSync(path.join(ROOT, 'data/contacted_domains.json'), '[]');
 
+
+/* ── Test isolation ──
+   The suites spawn real servers; the developer's real .env (TiDB, SMTP, Groq keys)
+   must NEVER leak into them. We scrub cloud/secret vars and point dotenv at
+   /dev/null so the spawned server boots on clean local JSON, every time. */
+const SECRET_ENV_KEYS = ['TIDB_URL','SMTP_HOST','SMTP_PORT','SMTP_USER','SMTP_PASS','SMTP_FROM',
+  'GROQ_API_KEY','ANTHROPIC_API_KEY','CLAUDE_API_KEY','GROQ_MODEL','CLAUDE_MODEL','AI_PROVIDER',
+  'ADMIN_EMAILS','INGEST_URL','INGEST_SECRET','INGEST_KEY_ID','LM_STUDIO_URL','GROQ_BASE_URL','HOST'];
+function baseEnv() {
+  const e = { ...process.env };
+  for (const k of SECRET_ENV_KEYS) delete e[k];
+  e.DOTENV_CONFIG_PATH = '/dev/null';
+  return e;
+}
+
 const server = spawn('node', ['server.js'], {
-  cwd: ROOT, env: { ...process.env, PORT: '5099', NODE_ENV: 'test', AUTH_OFF: '1' },
+  cwd: ROOT, env: { ...baseEnv(), PORT: '5099', NODE_ENV: 'test', AUTH_OFF: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let serverLog = '';
@@ -176,6 +191,11 @@ try {
     await waitUp();
     assert(/BeSpokeHQ Lead Engine/.test(serverLog), 'wrong boot log');
     assert(/127\.0\.0\.1/.test(serverLog), 'not bound to loopback');
+  });
+
+  await okAsync('isolation: tests run on local JSON, never the developer cloud DB', () => {
+    assert(!process.env.TIDB_URL || process.env.DOTENV_CONFIG_PATH === '/dev/null', 'TIDB_URL visible to tests');
+    assert(/storage: local JSON/.test(serverLog), 'test server must boot on local JSON storage: ' + serverLog.slice(0, 200));
   });
 
   await okAsync('status endpoint is BeSpokeHQ', async () => {
@@ -312,7 +332,7 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
 {
   const { spawn: sp } = await import('node:child_process');
   const AUTH_PORT = 5231; const BASE2 = `http://127.0.0.1:${AUTH_PORT}`;
-  const env2 = { ...process.env, PORT: String(AUTH_PORT), NODE_ENV: 'test', AUTH_DEV_OTP: '1',
+  const env2 = { ...baseEnv(), PORT: String(AUTH_PORT), NODE_ENV: 'test', AUTH_DEV_OTP: '1',
     ADMIN_EMAILS: 'anubhavtiwari4004@gmail.com,evan595404@gmail.com', GROQ_API_KEY: '', SMTP_HOST: '', SMTP_PASS: '', INGEST_URL: '' };
   const child = sp('node', ['server.js'], { env: env2, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs2 = '';
@@ -332,6 +352,7 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
     await okAsync('logged-out: APIs 401, pages redirect, health stays open', async () => {
       assert((await get2('/api/leads')).status === 401, '/api/leads must be 401 signed out');
       const h = await get2('/api/health'); assert(h.status === 200, 'health must stay open');
+      assert((await get2('/api/sync')).status === 401, '/api/sync must be gated');
       const pg = await fetch(BASE2 + '/', { redirect: 'manual' }); const loc = pg.headers.get('location') || '';
       assert(pg.status >= 300 && pg.status < 400 && loc.includes('/login'), '/ must redirect to /login, got ' + pg.status + ' ' + loc);
       assert((await get2('/login')).status === 200, 'login page must serve');
@@ -400,6 +421,13 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
       const l = await (await post2('/api/auth/login', { email: 'evan595404@gmail.com', password: 'Admin@123' })).json();
       assert(l.ok && l.step === 'otp', 'second admin login failed: ' + JSON.stringify(l).slice(0, 140));
       assert((await post2('/api/auth/verify', { email: 'evan595404@gmail.com', code: l.devCode })).status === 200, 'second admin verify failed');
+    });
+
+    await okAsync('sync endpoint: reload-from-database with a live session', async () => {
+      const s = await post2('/api/sync', {});
+      assert(s.status === 200, 'sync must 200 with session, got ' + s.status);
+      const j = await s.json();
+      assert(j.ok && typeof j.leads === 'number' && j.storage === 'json', 'sync payload wrong: ' + JSON.stringify(j).slice(0, 120));
     });
 
     await okAsync('logout ends the session for real', async () => {

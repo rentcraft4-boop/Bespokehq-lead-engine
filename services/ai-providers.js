@@ -23,7 +23,7 @@ function buildProviders(settings, env) {
       id: 'groq', label: 'Groq', kind: 'openai',
       baseUrl: (env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
       apiKey: (env.GROQ_API_KEY || keys.groq || '').trim(),
-      model: (env.GROQ_MODEL || models.groq || 'llama-3.3-70b-versatile').trim(),
+      model: (env.GROQ_MODEL || models.groq || 'openai/gpt-oss-120b').trim(),
       timeout: 35000,
     },
     claude: {
@@ -76,7 +76,7 @@ async function callChat(p, system, user) {
   // OpenAI-compatible (Groq, LM Studio)
   const headers = { 'content-type': 'application/json' };
   if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
-  const res = await axios.post(`${p.baseUrl}/chat/completions`, {
+  const body = {
     model: p.model || 'local-model',
     messages: [
       { role: 'system', content: system },
@@ -84,8 +84,50 @@ async function callChat(p, system, user) {
     ],
     temperature: 0.65,
     max_tokens: 1600,
-  }, { timeout: p.timeout, headers });
+  };
+  let res;
+  try {
+    res = await axios.post(`${p.baseUrl}/chat/completions`, body, { timeout: p.timeout, headers });
+  } catch (err) {
+    // Model retired/unavailable (404): Groq deprecates models per tier. Self-heal —
+    // ask the API for its live model list, pick the best available, retry once.
+    if (err.response && err.response.status === 404 && p.apiKey) {
+      const fixed = await autoFixModel(p);
+      if (fixed) {
+        body.model = fixed;
+        const retry = await axios.post(`${p.baseUrl}/chat/completions`, body, { timeout: p.timeout, headers });
+        return retry.data?.choices?.[0]?.message?.content || '';
+      }
+    }
+    throw err;
+  }
   return res.data?.choices?.[0]?.message?.content || '';
+}
+
+/* Preference order for auto-picking a live model (cloud providers). */
+const MODEL_PREFERENCE = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+const NOT_A_CHAT_MODEL = /whisper|orpheus|tts|embed|guard|playai|compound/i;
+
+/**
+ * Provider returned 404 (model gone). Query its /models, pick the highest
+ * preference entry that exists, remember it on the provider object, and log
+ * the switch. Returns the new model id or null if nothing usable was found.
+ */
+async function autoFixModel(p) {
+  if (p.__modelFixed) return p.model;
+  try {
+    const res = await axios.get(`${p.baseUrl}/models`, { timeout: 10000, headers: { authorization: `Bearer ${p.apiKey}` } });
+    const ids = (res.data?.data || []).map((m) => m.id).filter((id) => !NOT_A_CHAT_MODEL.test(id));
+    if (!ids.length) return null;
+    const pick = MODEL_PREFERENCE.find((m) => ids.includes(m)) || ids[0];
+    if (!pick || pick === p.model) return null;
+    console.log(`[ai] ${p.label} model "${p.model}" is unavailable (404) — auto-switched to "${pick}". Set ${p.id.toUpperCase()}_MODEL to pin a specific model.`);
+    p.model = pick;
+    p.__modelFixed = true;
+    return pick;
+  } catch (e) {
+    return null;
+  }
 }
 
 /** Reachability + model list for one provider (short timeout — status use). */
@@ -132,7 +174,7 @@ async function listModels(settings, env) {
   if (!head) return { ok: false, models: [] };
   const check = await checkProvider(head);
   const fallbacks = {
-    groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'gpt-oss-120b', 'qwen-3-32b'],
+    groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
     claude: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-3-5-haiku-latest'],
     lmstudio: [],
   };

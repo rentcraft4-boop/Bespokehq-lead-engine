@@ -102,8 +102,8 @@ function readDb() {
 
 
 function writeDb(leads) {
+  if (__tidb) { __tidb.data.leads = leads; __tidb.scheduleFlush('leads'); return true; }
   __cache.leads = leads;
-  if (__tidb) { __tidb.scheduleFlush('leads'); return true; }
   try {
     atomicWrite(DB_FILE, leads);
     return true;
@@ -173,8 +173,8 @@ function migrateSettings(s) {
 }
 
 function writeSettings(settings) {
+  if (__tidb) { __tidb.data.settings = settings; __tidb.scheduleFlush('settings'); return true; }
   __cache.settings = settings;
-  if (__tidb) { __tidb.scheduleFlush('settings'); return true; }
   try {
     atomicWrite(SETTINGS_FILE, settings);
     return true;
@@ -202,8 +202,8 @@ function readUsers() {
 }
 
 function writeUsers(users) {
+  if (__tidb) { __tidb.data.users = users; __tidb.scheduleFlush('users'); return true; }
   __cache.users = users;
-  if (__tidb) { __tidb.scheduleFlush('users'); return true; }
   try { atomicWrite(USERS_FILE, users); return true; } catch (err) { console.error('Error writing users:', err); return false; }
 }
 
@@ -232,9 +232,23 @@ function saveContactedDomain(domain) {
   try { atomicWrite(CONTACTED_FILE, list); return true; } catch (err) { console.error('Error writing contacted domains:', err); return false; }
 }
 
+function reload() {
+  return (async () => {
+    await flushAll(); // never lose the last few seconds of writes
+    if (__tidb) {
+      await __tidb.loadAll();
+    } else {
+      __cache.leads = null; __cache.settings = null; __cache.activity = null; __cache.users = null; __cache.contacted = null;
+    }
+    readDb(); readSettings(); readActivity(); readUsers(); readContacted();
+    return { leads: readDb().length, storage: __storageMode };
+  })();
+}
+
 module.exports = {
   init,
   flushAll,
+  reload,
   storageMode: __storageMode,
   logEvent,
   getActivity: (limit = 80) => readActivity().slice(0, limit),
