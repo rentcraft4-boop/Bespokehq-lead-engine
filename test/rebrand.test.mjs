@@ -158,7 +158,7 @@ fs.writeFileSync(path.join(ROOT, 'data/contacted_domains.json'), '[]');
    The suites spawn real servers; the developer's real .env (TiDB, SMTP, Groq keys)
    must NEVER leak into them. We scrub cloud/secret vars and point dotenv at
    /dev/null so the spawned server boots on clean local JSON, every time. */
-const SECRET_ENV_KEYS = ['TIDB_URL','SMTP_HOST','SMTP_PORT','SMTP_USER','SMTP_PASS','SMTP_FROM',
+const SECRET_ENV_KEYS = ['TIDB_URL','SMTP_HOST','SMTP_PORT','SMTP_USER','SMTP_PASS','SMTP_FROM','BREVO_API_KEY','BREVO_API_URL',
   'GROQ_API_KEY','ANTHROPIC_API_KEY','CLAUDE_API_KEY','GROQ_MODEL','CLAUDE_MODEL','AI_PROVIDER',
   'ADMIN_EMAILS','INGEST_URL','INGEST_SECRET','INGEST_KEY_ID','LM_STUDIO_URL','GROQ_BASE_URL','HOST'];
 function baseEnv() {
@@ -428,6 +428,54 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
       assert(s.status === 200, 'sync must 200 with session, got ' + s.status);
       const j = await s.json();
       assert(j.ok && typeof j.leads === 'number' && j.storage === 'json', 'sync payload wrong: ' + JSON.stringify(j).slice(0, 120));
+    });
+
+    await okAsync('mailer: Brevo HTTPS path delivers; failure fails closed; no transport → clear error', async () => {
+      const httpd = await import('node:http');
+      const seen = { headers: {}, body: null, codes: [200] };
+      const mock = httpd.createServer((req, res) => {
+        let b = '';
+        req.on('data', (c) => b += c);
+        req.on('end', () => {
+          seen.headers = req.headers; seen.body = JSON.parse(b || '{}');
+          const code = seen.codes[0] === 200 ? 200 : seen.codes.shift();
+          res.statusCode = code;
+          res.end(JSON.stringify(code === 200 ? { messageId: 'brevo-1' } : { message: 'invalid key' }));
+        });
+      }).listen(0);
+      await new Promise((r) => mock.on('listening', r));
+      const { createRequire: cr } = await import('node:module');
+      const req2 = cr(import.meta.url);
+      const prev = { k: process.env.BREVO_API_KEY, u: process.env.BREVO_API_URL, h: process.env.SMTP_HOST, u2: process.env.SMTP_USER, f: process.env.SMTP_FROM };
+      try {
+        process.env.BREVO_API_KEY = 'test-key';
+        process.env.BREVO_API_URL = `http://127.0.0.1:${mock.address().port}/v3/smtp/email`;
+        process.env.SMTP_FROM = 'test.sender@gmail.com';
+        process.env.SMTP_USER = 'test.sender@gmail.com';
+        const emailer = req2('../services/emailer.js');
+
+        const good = await emailer.sendRawMail('admin@gmail.com', 'Your code', '123456');
+        assert(good.ok === true && good.via === 'brevo', 'brevo path failed: ' + JSON.stringify(good));
+        assert(seen.headers['api-key'] === 'test-key', 'api-key header missing');
+        assert(seen.body.to && seen.body.to[0].email === 'admin@gmail.com' && seen.body.textContent === '123456' && seen.body.sender.email === 'test.sender@gmail.com', 'brevo payload wrong: ' + JSON.stringify(seen.body));
+
+        seen.codes = [401, 401];
+        const bad = await emailer.sendRawMail('admin@gmail.com', 's', 'b');
+        assert(bad.ok === false && /Brevo send failed/.test(bad.error), 'brevo failure must fail closed: ' + JSON.stringify(bad));
+
+        delete process.env.BREVO_API_KEY;
+        delete process.env.SMTP_FROM;
+        delete process.env.SMTP_USER;
+        const none = await emailer.sendRawMail('admin@gmail.com', 's', 'b');
+        assert(none.ok === false && /No mail transport/.test(none.error), 'no-transport error unclear: ' + JSON.stringify(none));
+      } finally {
+        if (prev.k === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = prev.k;
+        if (prev.u === undefined) delete process.env.BREVO_API_URL; else process.env.BREVO_API_URL = prev.u;
+        if (prev.h === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = prev.h;
+        if (prev.u2 === undefined) delete process.env.SMTP_USER; else process.env.SMTP_USER = prev.u2;
+        if (prev.f === undefined) delete process.env.SMTP_FROM; else process.env.SMTP_FROM = prev.f;
+        mock.close();
+      }
     });
 
     await okAsync('logout ends the session for real', async () => {

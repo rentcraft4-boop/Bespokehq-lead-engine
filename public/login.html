@@ -1,121 +1,288 @@
 <!doctype html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in · BeSpokeHQ Lead Console</title>
-<link rel="icon" href="data:,">
-<style>
-  :root { --bg:#0a0a0c; --panel:#101014; --card:#16161d; --border:rgba(255,255,255,.08); --border2:rgba(255,255,255,.14); --text:#ececf1; --muted:#8b8b96; --faint:#5c5c66; --accent:#f97316; --accent2:#fb923c; --glow:rgba(249,115,22,.14); --ok:#22c55e; --bad:#ef4444; }
-  * { box-sizing:border-box; margin:0; padding:0; }
-  body { min-height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg); color:var(--text); font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; padding:20px; }
-  .box { width:400px; max-width:94vw; background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:30px 28px; box-shadow:0 20px 70px rgba(0,0,0,.5); }
-  .logo { text-align:center; font-size:20px; font-weight:800; letter-spacing:.2px; margin-bottom:4px; }
-  .logo b { color:var(--accent); }
-  .sub { text-align:center; font-size:12px; color:var(--muted); margin-bottom:26px; }
-  label { display:block; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.09em; color:var(--faint); margin:0 0 6px 2px; }
-  input { width:100%; background:var(--card); border:1px solid var(--border2); color:var(--text); border-radius:10px; padding:11px 13px; font:inherit; font-size:14px; outline:none; }
-  input:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--glow); }
-  .row { margin-bottom:14px; }
-  button { width:100%; padding:12px; border:none; border-radius:11px; background:linear-gradient(135deg, var(--accent), #ea580c); color:#fff; font:inherit; font-size:14px; font-weight:800; cursor:pointer; margin-top:6px; transition:filter .15s; }
-  button:hover { filter:brightness(1.08); }
-  button:disabled { opacity:.6; cursor:wait; }
-  .msg { min-height:20px; font-size:12.5px; margin:4px 2px 10px; color:var(--muted); }
-  .msg.err { color:#fca5a5; }
-  .msg.dev { color:#86efac; }
-  .otp { display:flex; gap:8px; justify-content:center; margin:6px 0 2px; }
-  .otp input { width:46px; height:54px; text-align:center; font-size:22px; font-weight:800; padding:0; }
-  .sent { text-align:center; font-size:12.5px; color:var(--muted); margin-bottom:14px; }
-  .back { background:none; border:none; color:var(--muted); font-size:12.5px; font-weight:600; margin-top:12px; cursor:pointer; width:100%; }
-  .back:hover { color:var(--text); }
-  .foot { text-align:center; font-size:11px; color:var(--faint); margin-top:22px; }
-  .hidden { display:none; }
-</style>
-</head>
-<body>
-<div class="box">
-  <div class="logo">⬡ BeSpoke<b>HQ</b></div>
-  <div class="sub">Lead Console — admin sign-in</div>
-
-  <div id="step1">
-    <div class="row"><label>Email address</label><input id="email" type="email" autocomplete="username" placeholder="you@gmail.com"></div>
-    <div class="row"><label>Password</label><input id="password" type="password" autocomplete="current-password" placeholder="••••••••"></div>
-    <div class="msg" id="msg1"></div>
-    <button id="btn1">Continue →</button>
-  </div>
-
-  <div id="step2" class="hidden">
-    <div class="sent" id="sent-line"></div>
-    <div class="otp" id="otp">
-      <input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric">
-    </div>
-    <div class="msg" id="msg2"></div>
-    <button id="btn2">Sign in</button>
-    <button class="back" id="btn-back">← Use a different account</button>
-  </div>
-
-  <div class="foot">BeSpokeHQ Lead Engine · sessions are single-device · codes expire in 10 min</div>
-</div>
-<script>
-  const $ = (s) => document.querySelector(s);
-  const emailEl = $('#email'), passEl = $('#password');
-  const boxes = Array.from($('#otp').querySelectorAll('input'));
-  let pendingEmail = '', pendingPassword = '';
-  const err = (el, t) => { el.textContent = t; el.className = 'msg' + (t ? ' err' : ''); };
-
-  async function post(p, body) {
-    let r;
-    try { r = await fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
-    catch { return { ok: false, error: 'Cannot reach the engine.' }; }
-    try { return await r.json(); } catch { return { ok: false, error: 'Bad response (' + r.status + ')' }; }
-  }
-
-  $('#btn1').addEventListener('click', async () => {
-    const email = emailEl.value.trim(), password = passEl.value;
-    if (!email || !password) return err($('#msg1'), 'Enter your email and password.');
-    const b = $('#btn1'); b.disabled = true; b.textContent = 'Checking…'; err($('#msg1'), '');
-    const r = await post('/api/auth/login', { email, password });
-    b.disabled = false; b.textContent = 'Continue →';
-    if (r.ok && r.step === 'otp') {
-      pendingEmail = email; pendingPassword = password;
-      $('#sent-line').textContent = 'Code sent to ' + r.sentTo + ' — check the inbox (and spam).';
-      $('#step1').classList.add('hidden'); $('#step2').classList.remove('hidden');
-      if (r.devCode) { const m = $('#msg2'); m.className = 'msg dev'; m.textContent = 'DEV MODE code: ' + r.devCode; }
-      boxes[0].focus();
-    } else {
-      err($('#msg1'), r.error || 'Sign-in failed.');
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · BeSpokeHQ Lead Console</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      --bg: #0a0a0c;
+      --panel: #101014;
+      --card: #16161d;
+      --border: rgba(255, 255, 255, .08);
+      --border2: rgba(255, 255, 255, .14);
+      --text: #ececf1;
+      --muted: #8b8b96;
+      --faint: #5c5c66;
+      --accent: #f97316;
+      --accent2: #fb923c;
+      --glow: rgba(249, 115, 22, .14);
+      --ok: #22c55e;
+      --bad: #ef4444;
     }
-  });
-  passEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn1').click(); });
 
-  boxes.forEach((box, i) => {
-    box.addEventListener('input', () => {
-      box.value = box.value.replace(/\D/g, '').slice(0, 1);
-      if (box.value && i < 5) boxes[i + 1].focus();
-      if (boxes.every((b) => b.value)) $('#btn2').click();
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      padding: 20px;
+    }
+
+    .box {
+      width: 400px;
+      max-width: 94vw;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 30px 28px;
+      box-shadow: 0 20px 70px rgba(0, 0, 0, .5);
+    }
+
+    .logo {
+      text-align: center;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: .2px;
+      margin-bottom: 4px;
+    }
+
+    .logo b {
+      color: var(--accent);
+    }
+
+    .sub {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 26px;
+    }
+
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .09em;
+      color: var(--faint);
+      margin: 0 0 6px 2px;
+    }
+
+    input {
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border2);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--glow);
+    }
+
+    .row {
+      margin-bottom: 14px;
+    }
+
+    button {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 11px;
+      background: linear-gradient(135deg, var(--accent), #ea580c);
+      color: #fff;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      margin-top: 6px;
+      transition: filter .15s;
+    }
+
+    button:hover {
+      filter: brightness(1.08);
+    }
+
+    button:disabled {
+      opacity: .6;
+      cursor: wait;
+    }
+
+    .msg {
+      min-height: 20px;
+      font-size: 12.5px;
+      margin: 4px 2px 10px;
+      color: var(--muted);
+    }
+
+    .msg.err {
+      color: #fca5a5;
+    }
+
+    .msg.dev {
+      color: #86efac;
+    }
+
+    .otp {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      margin: 6px 0 2px;
+    }
+
+    .otp input {
+      width: 46px;
+      height: 54px;
+      text-align: center;
+      font-size: 22px;
+      font-weight: 800;
+      padding: 0;
+    }
+
+    .sent {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+
+    .back {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-top: 12px;
+      cursor: pointer;
+      width: 100%;
+    }
+
+    .back:hover {
+      color: var(--text);
+    }
+
+    .foot {
+      text-align: center;
+      font-size: 11px;
+      color: var(--faint);
+      margin-top: 22px;
+    }
+
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="box">
+    <div class="logo">⬡ BeSpoke<b>HQ</b></div>
+    <div class="sub">Lead Console — admin sign-in</div>
+
+    <div id="step1">
+      <div class="row"><label>Email address</label><input id="email" type="email" autocomplete="username"
+          placeholder="you@gmail.com"></div>
+      <div class="row"><label>Password</label><input id="password" type="password" autocomplete="current-password"
+          placeholder="••••••••"></div>
+      <div class="msg" id="msg1"></div>
+      <button id="btn1">Continue →</button>
+    </div>
+
+    <div id="step2" class="hidden">
+      <div class="sent" id="sent-line"></div>
+      <div class="otp" id="otp">
+        <input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1"
+          inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input
+          maxlength="1" inputmode="numeric">
+      </div>
+      <div class="msg" id="msg2"></div>
+      <button id="btn2">Sign in</button>
+      <button class="back" id="btn-back">← Use a different account</button>
+    </div>
+
+    <div class="foot">BeSpokeHQ Lead Engine · sessions are single-device · codes expire in 10 min</div>
+  </div>
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const emailEl = $('#email'), passEl = $('#password');
+    const boxes = Array.from($('#otp').querySelectorAll('input'));
+    let pendingEmail = '', pendingPassword = '';
+    const err = (el, t) => { el.textContent = t; el.className = 'msg' + (t ? ' err' : ''); };
+
+    async function post(p, body) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 45000);
+      try {
+        const r = await fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal });
+        try { return await r.json(); } catch { return { ok: false, error: 'Bad response (' + r.status + ')' }; }
+      } catch (e) {
+        return { ok: false, error: e.name === 'AbortError' ? 'The server took too long — check the engine and try again.' : 'Cannot reach the engine.' };
+      } finally { clearTimeout(timer); }
+    }
+
+    $('#btn1').addEventListener('click', async () => {
+      const email = emailEl.value.trim(), password = passEl.value;
+      if (!email || !password) return err($('#msg1'), 'Enter your email and password.');
+      const b = $('#btn1'); b.disabled = true; b.textContent = 'Checking…'; err($('#msg1'), '');
+      const r = await post('/api/auth/login', { email, password });
+      b.disabled = false; b.textContent = 'Continue →';
+      if (r.ok && r.step === 'otp') {
+        pendingEmail = email; pendingPassword = password;
+        $('#sent-line').textContent = 'Code sent to ' + r.sentTo + ' — check the inbox (and spam).';
+        $('#step1').classList.add('hidden'); $('#step2').classList.remove('hidden');
+        if (r.devCode) { const m = $('#msg2'); m.className = 'msg dev'; m.textContent = 'DEV MODE code: ' + r.devCode; }
+        boxes[0].focus();
+      } else {
+        err($('#msg1'), r.error || 'Sign-in failed.');
+      }
     });
-    box.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && !box.value && i > 0) boxes[i - 1].focus(); });
-    box.addEventListener('paste', (e) => {
-      e.preventDefault();
-      const digits = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 6);
-      digits.split('').forEach((d, j) => { if (boxes[j]) boxes[j].value = d; });
-      if (digits.length === 6) $('#btn2').click();
+    passEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn1').click(); });
+
+    boxes.forEach((box, i) => {
+      box.addEventListener('input', () => {
+        box.value = box.value.replace(/\D/g, '').slice(0, 1);
+        if (box.value && i < 5) boxes[i + 1].focus();
+        if (boxes.every((b) => b.value)) $('#btn2').click();
+      });
+      box.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && !box.value && i > 0) boxes[i - 1].focus(); });
+      box.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const digits = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 6);
+        digits.split('').forEach((d, j) => { if (boxes[j]) boxes[j].value = d; });
+        if (digits.length === 6) $('#btn2').click();
+      });
     });
-  });
 
-  $('#btn2').addEventListener('click', async () => {
-    const code = boxes.map((b) => b.value).join('');
-    if (code.length !== 6) return err($('#msg2'), 'Enter all six digits.');
-    const b = $('#btn2'); b.disabled = true; b.textContent = 'Verifying…';
-    const r = await post('/api/auth/verify', { email: pendingEmail, code });
-    if (r.ok) { b.textContent = 'Welcome back ✓'; window.location.href = '/'; }
-    else { b.disabled = false; b.textContent = 'Sign in'; boxes.forEach((x) => x.value = ''); boxes[0].focus(); err($('#msg2'), r.error || 'Verification failed.'); }
-  });
+    $('#btn2').addEventListener('click', async () => {
+      const code = boxes.map((b) => b.value).join('');
+      if (code.length !== 6) return err($('#msg2'), 'Enter all six digits.');
+      const b = $('#btn2'); b.disabled = true; b.textContent = 'Verifying…';
+      const r = await post('/api/auth/verify', { email: pendingEmail, code });
+      if (r.ok) { b.textContent = 'Welcome back ✓'; window.location.href = '/'; }
+      else { b.disabled = false; b.textContent = 'Sign in'; boxes.forEach((x) => x.value = ''); boxes[0].focus(); err($('#msg2'), r.error || 'Verification failed.'); }
+    });
 
-  $('#btn-back').addEventListener('click', () => {
-    $('#step2').classList.add('hidden'); $('#step1').classList.remove('hidden');
-    err($('#msg2'), ''); boxes.forEach((x) => x.value = '');
-  });
-</script>
+    $('#btn-back').addEventListener('click', () => {
+      $('#step2').classList.add('hidden'); $('#step1').classList.remove('hidden');
+      err($('#msg2'), ''); boxes.forEach((x) => x.value = '');
+    });
+  </script>
 </body>
+
 </html>

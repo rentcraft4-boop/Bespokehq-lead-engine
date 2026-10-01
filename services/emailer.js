@@ -13,6 +13,7 @@
  */
 
 const nodemailer = require('nodemailer');
+const axios = require('axios');
 const db = require('./db');
 const { hasUnresolvedPlaceholders } = require('./lmStudio');
 
@@ -32,12 +33,57 @@ function getSmtpConfig() {
 function getTransporter() {
   const c = getSmtpConfig();
   if (!c.host || !c.user || !c.pass) return null;
+  // Timeouts matter: on Render free, outbound SMTP ports are firewall-blocked
+  // (silent hang) — without these a send would stall for minutes instead of
+  // failing in seconds and routing to the HTTPS path.
   return nodemailer.createTransport({
     host: c.host,
     port: c.port,
     secure: c.port === 465,
     auth: { user: c.user, pass: c.pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
   });
+}
+
+/* ── The one mail deliverer everything uses ──
+   Cloud (Render free blocks SMTP ports): BREVO_API_KEY set → Brevo HTTPS API.
+   Local (Mac): SMTP_* (your Gmail app password) as before.
+   Brevo sender must be the email you verified in the Brevo dashboard (6-digit code). */
+async function deliverMail({ to, subject, text }) {
+  const settings = db.getSettings();
+  const cfg = getSmtpConfig();
+  const fromEmail = cfg.fromEmail || cfg.user;
+  const fromName = `${settings.senderName || 'Evan'} | BeSpokeHQ`;
+
+  const brevoKey = (process.env.BREVO_API_KEY || '').trim();
+  if (brevoKey) {
+    if (!fromEmail) {
+      return { ok: false, error: 'Brevo needs a sender: set SMTP_FROM (the email you verified in the Brevo dashboard).' };
+    }
+    try {
+      const res = await axios.post(process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email', {
+        sender: { email: fromEmail, name: fromName },
+        to: [{ email: to }],
+        subject,
+        textContent: text,
+      }, { timeout: 15000, headers: { 'api-key': brevoKey, 'content-type': 'application/json' } });
+      return { ok: true, via: 'brevo', messageId: res.data && res.data.messageId };
+    } catch (err) {
+      const reason = err.response ? `HTTP ${err.response.status} ${JSON.stringify(err.response.data).slice(0, 200)}` : err.message;
+      return { ok: false, error: `Brevo send failed: ${reason}` };
+    }
+  }
+
+  const transporter = getTransporter();
+  if (!transporter) return { ok: false, error: 'No mail transport configured: set BREVO_API_KEY (cloud) or SMTP_HOST/USER/PASS (local).' };
+  try {
+    const info = await transporter.sendMail({ from: `"${fromName}" <${fromEmail}>`, to, subject, text });
+    return { ok: true, via: 'smtp', messageId: info.messageId };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 }
 
 /** Resolve known tokens, then verify nothing unresolved remains. */
@@ -103,22 +149,16 @@ async function sendOutreachEmail(leadId, customSubject, customBody, opts = {}) {
   let body = resolveAndCheck(rawBody, lead);
   if (opts.auto && !/reply\s*stop/i.test(body)) body += OPT_OUT;
 
-  const transporter = getTransporter();
+  const hasTransport = Boolean((process.env.BREVO_API_KEY || '').trim()) || Boolean(getTransporter());
 
-  if (transporter) {
-    const senderEmail = getSmtpConfig().fromEmail || getSmtpConfig().user;
-    const info = await transporter.sendMail({
-      from: `"${settings.senderName || 'Evan'} | BeSpokeHQ" <${senderEmail}>`,
-      to: lead.email,
-      subject,
-      text: body,
-    });
-
+  if (hasTransport) {
+    const delivered = await deliverMail({ to: lead.email, subject, text: body });
+    if (!delivered.ok) throw new Error('Email send failed: ' + delivered.error);
     const updated = markSent(lead, 'ACCOUNT_SENT');
-    return { success: true, mode: 'ACCOUNT_SENT', messageId: info.messageId, lead: updated };
+    return { success: true, mode: 'ACCOUNT_SENT', messageId: delivered.messageId, lead: updated };
   }
 
-  // No SMTP configured → hand the pitch to the user's own mail client.
+  // Nothing configured at all → hand the pitch to the user's own mail client.
   const mailtoUrl = `mailto:${encodeURIComponent(lead.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   const updated = markSent(lead, 'CLIENT_LAUNCH');
   return {
@@ -179,18 +219,7 @@ function markSent(lead, mode) {
 /* Generic transactional mail (sign-in codes, admin password resets).
    Returns {ok:true} or {ok:false,error} — callers fail closed on error. */
 async function sendRawMail(to, subject, text) {
-  const transporter = getTransporter();
-  if (!transporter) return { ok: false, error: 'SMTP not configured' };
-  const cfg = getSmtpConfig();
-  try {
-    await transporter.sendMail({
-      from: `"${db.getSettings().senderName || 'Evan'} | BeSpokeHQ" <${cfg.fromEmail || cfg.user}>`,
-      to, subject, text,
-    });
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
+  return deliverMail({ to, subject, text });
 }
 
-module.exports = { sendTestEmail, sendOutreachEmail, resolveAndCheck, defaultBody, getTransporter, getSmtpConfig, sendRawMail };
+module.exports = { sendTestEmail, sendOutreachEmail, resolveAndCheck, defaultBody, getTransporter, getSmtpConfig, sendRawMail, deliverMail };

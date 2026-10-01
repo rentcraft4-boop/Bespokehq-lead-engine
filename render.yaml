@@ -16,16 +16,18 @@ services:
       - key: ADMIN_EMAILS
         value: anubhavtiwari4004@gmail.com,evan595404@gmail.com
       - key: TIDB_URL
-        sync: false        # paste in dashboard: mysql://user:pass@host:4000/dbname
+        sync: false # paste in dashboard: mysql://user:pass@host:4000/dbname
       - key: GROQ_API_KEY
-        sync: false        # gsk_… (console.groq.com/keys)
+        sync: false # gsk_… (console.groq.com/keys)
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT
         value: "587"
       - key: SMTP_USER
-        sync: false        # your Gmail address (also the OTP/reset sender)
+        sync: false # your Gmail address (also the OTP/reset sender)
       - key: SMTP_PASS
-        sync: false        # Gmail app password (16 chars)
+        sync: false # Gmail app password (16 chars)
       - key: SMTP_FROM
-        sync: false        # same Gmail address
+        sync: false # same Gmail address (Brevo uses this as the verified sender)
+      - key: BREVO_API_KEY
+        sync: false # REQUIRED on Render: free SMTP ports are blocked → email goes over HTTPS
