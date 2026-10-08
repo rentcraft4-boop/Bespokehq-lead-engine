@@ -4,6 +4,7 @@ const dns = require('dns').promises;
 const auditor = require('./auditor');
 const lmStudio = require('./lmStudio');
 const db = require('./db');
+const qualityGate = require('./quality-gate');
 
 const GLOBAL_EXCLUDE_DOMAINS = [
   'yahoo.com', 'bing.com', 'google.', 'duckduckgo.', 'msn.', 'microsoft.',
@@ -80,6 +81,7 @@ class DiscoveryService {
   async searchNicheLeads(niche, location, limit = 15) {
     const discoveredWebsites = [];
     const seenHostnames = new Set();
+    const seenNames = new Set();
 
     const cleanNiche = niche.replace(/\b(and|&|or|in|near)\b/gi, ' ').replace(/\s+/g, ' ').trim();
     const cleanLoc = location.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
@@ -133,6 +135,11 @@ class DiscoveryService {
         if (matchesNiche) {
           seenHostnames.add(hostname);
           const cleanTitle = cleanCompanyName(title, hostname);
+          const nameKey = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (nameKey && seenNames.has(nameKey)) return;
+          const gate = qualityGate.classifyCandidate({ name: cleanTitle, url: rawUrl, snippet, market: countryCode });
+          if (!gate.ok) return; // R28: junk never becomes a candidate — no name, no audit spend
+          if (nameKey) seenNames.add(nameKey);
           discoveredWebsites.push({
             title: cleanTitle,
             url: rawUrl,
@@ -235,9 +242,11 @@ class DiscoveryService {
         performanceScore: null,
         issuesDetected: ['Site unreachable at audit time: ' + (audit.error || 'unknown')],
         status: 'Unreachable',
-        notes: 'Auto-marked unreachable at discovery — excluded from pitching and auto-email.'
+        leadScore: 0,
+        leadTier: 'QUARANTINED',
+        notes: 'Quarantined: audit failed — data is not trustworthy. Never pitched, never auto-emailed.'
       });
-      db.logEvent('unreachable', `${(extraData && extraData.companyName) || url} is unreachable — parked, never pitched with invented numbers`);
+      db.logEvent('unreachable', `${(extraData && extraData.companyName) || url} is unreachable — quarantined, never pitched with invented numbers`);
     }
 
     // 2. Contact Filter Guard
@@ -270,6 +279,19 @@ class DiscoveryService {
       notes: extraData.notes || audit.metaDescription
     };
 
+    // 3b. R28 second net: even a passed audit can't save a non-business shape
+    const cls = qualityGate.classifyLead(combinedData);
+    if (!cls.ok) {
+      return db.createLead({
+        ...combinedData,
+        leadScore: 0,
+        leadTier: 'QUARANTINED',
+        status: 'Unreachable',
+        issuesDetected: [...(combinedData.issuesDetected || []), 'Quality gate: ' + cls.reason],
+        notes: 'Quarantined by quality gate: ' + cls.reason
+      });
+    }
+
     // 4. AI Scoring & Pitch Generation with LM Studio
     const aiResult = await lmStudio.scoreAndGeneratePitches(combinedData);
 
@@ -277,6 +299,7 @@ class DiscoveryService {
       ...combinedData,
       leadScore: aiResult.leadScore,
       leadTier: aiResult.leadTier,
+      scoreReasons: aiResult.scoreReasons || [],
       issuesDetected: aiResult.issuesSummary || combinedData.issuesDetected,
       pitches: aiResult.pitches,
       status: 'Review Needed',

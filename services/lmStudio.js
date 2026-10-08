@@ -84,6 +84,26 @@ function matchPlan(lead) {
 }
 
 /* Deterministic score (also the fallback score). Autopilot thresholds key off this. */
+/** Same math as ruleScore, but explains itself — rendered in the console. */
+function ruleScoreReasons(lead, plan) {
+  const reasons = [];
+  let score = 70;
+  const stack = (lead.techStack || []).join(' ');
+  const legacyHit = (stack.match(/wordpress|elementor|divi|wix|squarespace/i) || [])[0];
+  if (legacyHit) { score += 15; reasons.push(`+15 legacy builder (${legacyHit})`); }
+  const ttfb = Number(lead.ttfbMs) || 0;
+  if (ttfb > 2200) { score += 10; reasons.push(`+10 slow site (${ttfb}ms TTFB)`); }
+  if (lead.email) { score += 5; reasons.push('+5 direct email found'); }
+  else { score -= 5; reasons.push('−5 no direct email'); }
+  if ((lead.issuesDetected || []).some((i) => /slow mobile/i.test(String(i)))) { reasons.push('pain signal: slow mobile load'); }
+  if (plan === 'plan2') { score = Math.max(score, lead.email ? 75 : 65); reasons.push(`offer #2 floor → ${Math.min(96, score)}`); }
+  if (plan === 'plan3') { score = lead.email ? 70 : 60; reasons.push(`offer #3 floor → ${score}`); }
+  if (!reasons.length) reasons.push('clean site — few signals either way');
+  const capped = Math.min(96, score);
+  if (score > 96) reasons.push('capped at 96');
+  return { score: capped, reasons };
+}
+
 function ruleScore(lead, plan) {
   let score = 70;
   const stack = (lead.techStack || []).join(' ');
@@ -249,6 +269,7 @@ function generateSmartFallback(lead) {
   return {
     leadScore: score,
     leadTier: tierFor(score),
+    scoreReasons: ruleScoreReasons(lead, plan).reasons,
     issuesSummary: (lead.issuesDetected || []).slice(0, 3).concat(['Slow mobile load costs enquiries']).slice(0, 3),
     recommendedPlan: plan,
     planReason: match.reason,
@@ -375,6 +396,7 @@ async function scoreAndGeneratePitches(lead) {
       return {
         leadScore: score,               // deterministic — model does not set scores
         leadTier: tierFor(score),
+        scoreReasons: ruleScoreReasons(lead, match.plan).reasons,
         issuesSummary: Array.isArray(parsed.issuesSummary) ? parsed.issuesSummary.slice(0, 4) : (lead.issuesDetected || []).slice(0, 3),
         recommendedPlan: match.plan,
         planReason: match.reason,
@@ -399,6 +421,7 @@ module.exports = {
   generateSmartFallback,
   matchPlan,
   ruleScore,
+  ruleScoreReasons,
   sanitizePitchText,
   hasUnresolvedPlaceholders,
   PLANS,

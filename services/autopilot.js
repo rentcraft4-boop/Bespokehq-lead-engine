@@ -207,7 +207,7 @@ class AutopilotService {
               this.currentAction = `Auto-dispatching pitch to ${lead.companyName} (${lead.email})...`;
               console.log(`⚡ [Autopilot] Auto-emailing ${lead.companyName} (${lead.email}) [Score: ${lead.leadScore}]`);
 
-              await emailer.sendOutreachEmail(lead.id);
+              await emailer.sendOutreachEmail(lead.id, undefined, undefined, { auto: true });
               this.stats.autoOutreachedCount++;
             } else if (lead.phone) {
               console.log(`⚡ [Autopilot] Saved phone-ready lead: ${lead.companyName} (${lead.phone})`);
@@ -236,12 +236,12 @@ class AutopilotService {
     if (!autoEmailEnabled) return;
 
     const leads = db.getLeads();
-    const pendingLeads = leads.filter(l => (l.status === 'Review Needed' || l.status === 'Discovered') && l.status !== 'Unreachable');
+    const pendingLeads = leads.filter(l => (l.status === 'Review Needed' || l.status === 'Discovered') && l.status !== 'Unreachable' && l.leadTier !== 'QUARANTINED');
 
     for (const lead of pendingLeads.slice(0, 5)) {
       if (lead.email && lead.leadScore >= minScore) {
         try {
-          await emailer.sendOutreachEmail(lead.id);
+          await emailer.sendOutreachEmail(lead.id, undefined, undefined, { auto: true });
           this.stats.autoOutreachedCount++;
         } catch (e) {}
       }
@@ -254,7 +254,7 @@ class AutopilotService {
     const autoEmailEnabled = settings.autopilotAutoEmail !== false;
     const leads = db.getLeads();
 
-    const pendingLeads = leads.filter(l => (l.status === 'Review Needed' || l.status === 'Discovered') && l.status !== 'Unreachable');
+    const pendingLeads = leads.filter(l => (l.status === 'Review Needed' || l.status === 'Discovered') && l.status !== 'Unreachable' && l.leadTier !== 'QUARANTINED');
     let processedCount = 0;
 
     for (const lead of pendingLeads.slice(0, limit)) {
@@ -274,7 +274,7 @@ class AutopilotService {
 
         // Send outreach email if email exists, autoEmail is enabled, and score qualifies
         if (current.email && autoEmailEnabled && current.leadScore >= minScore) {
-          await emailer.sendOutreachEmail(current.id);
+          await emailer.sendOutreachEmail(current.id, undefined, undefined, { auto: true });
           this.stats.autoOutreachedCount++;
           processedCount++;
         } else if (current.phone || current.email) {

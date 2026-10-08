@@ -15,6 +15,7 @@
 const nodemailer = require('nodemailer');
 const axios = require('axios');
 const db = require('./db');
+const qualityGate = require('./quality-gate');
 const { hasUnresolvedPlaceholders } = require('./lmStudio');
 
 // SMTP config: .env (SMTP_HOST/PORT/USER/PASS/FROM) always wins over Settings.
@@ -57,6 +58,8 @@ async function deliverMail({ to, subject, text }) {
   const fromEmail = cfg.fromEmail || cfg.user;
   const fromName = `${settings.senderName || 'Evan'} | BeSpokeHQ`;
 
+  const replyTo = (process.env.REPLY_TO_EMAIL || '').trim();
+
   const resendKey = (process.env.RESEND_API_KEY || '').trim();
   if (resendKey) {
     if (!fromEmail) {
@@ -68,6 +71,7 @@ async function deliverMail({ to, subject, text }) {
         to: [to],
         subject,
         text,
+        ...(replyTo ? { reply_to: replyTo } : {}),
       }, { timeout: 15000, headers: { authorization: `Bearer ${resendKey}`, 'content-type': 'application/json' } });
       return { ok: true, via: 'resend', messageId: res.data && res.data.id };
     } catch (err) {
@@ -83,7 +87,7 @@ async function deliverMail({ to, subject, text }) {
   const transporter = getTransporter();
   if (!transporter) return { ok: false, error: 'No mail transport configured: set RESEND_API_KEY (cloud) or SMTP_HOST/USER/PASS (local).' };
   try {
-    const info = await transporter.sendMail({ from: `"${fromName}" <${fromEmail}>`, to, subject, text });
+    const info = await transporter.sendMail({ from: `"${fromName}" <${fromEmail}>`, to, subject, text, ...(replyTo ? { replyTo } : {}) });
     return { ok: true, via: 'smtp', messageId: info.messageId };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -138,10 +142,8 @@ function sendTestEmail(toEmail, smtpOverride = {}) {
 async function sendOutreachEmail(leadId, customSubject, customBody, opts = {}) {
   const lead = db.getLead(leadId);
   if (!lead) throw new Error('Lead not found');
-  if (lead.status === 'Unreachable') {
-    throw new Error('This lead is marked Unreachable — its audit data is not trustworthy, so it can never be emailed.');
-  }
-  if (!lead.email) throw new Error('Lead does not have a valid email address');
+  const guard = await qualityGate.canEmail(lead, db, { auto: Boolean(opts.auto) });
+  if (!guard.ok) throw new Error('Send blocked by quality gate: ' + guard.reason);
 
   const settings = db.getSettings();
   const plan = lead.recommendedPlan || 'plan1';
@@ -208,7 +210,10 @@ Founder, BeSpokeHQ · bespoke-hq.com`;
 }
 
 function markSent(lead, mode) {
-  db.logEvent('outreach', `Pitch emailed to ${lead.companyName || 'lead'} (${mode === 'CLIENT_LAUNCH' ? 'via mail client' : 'via SMTP'})`);
+  db.logEvent('outreach', `Pitch emailed to ${lead.companyName || 'lead'} (${mode === 'CLIENT_LAUNCH' ? 'via mail client' : 'via Resend/SMTP'})`);
+  // R28 fix — the contacted ledger was never written to (MLB got emailed twice).
+  const host = qualityGate.hostnameOf(lead.website || '');
+  if (host) db.saveContactedDomain(host);
   const history = Array.isArray(lead.pitchHistory) ? lead.pitchHistory.slice() : [];
   history.push({ plan: lead.recommendedPlan || 'plan1', channel: 'email', at: new Date().toISOString() });
   return db.updateLead(lead.id, {

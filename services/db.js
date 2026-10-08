@@ -232,6 +232,25 @@ function saveContactedDomain(domain) {
   try { atomicWrite(CONTACTED_FILE, list); return true; } catch (err) { console.error('Error writing contacted domains:', err); return false; }
 }
 
+function isDomainContacted(domain) {
+  return readContacted().some((x) => x.domain === String(domain || '').toLowerCase());
+}
+
+function markDomainStopped(domain, reason = '') {
+  const d = String(domain || '').toLowerCase();
+  if (!d) return false;
+  const list = readContacted();
+  const hit = list.find((x) => x.domain === d);
+  if (hit) { hit.stopped = true; hit.stoppedAt = new Date().toISOString(); if (reason) hit.reason = reason; }
+  else list.push({ domain: d, stopped: true, stoppedAt: new Date().toISOString(), reason });
+  if (__tidb) { __tidb.scheduleFlush('contacted'); return true; }
+  try { atomicWrite(CONTACTED_FILE, list); return true; } catch (err) { console.error('Error writing contacted domains:', err); return false; }
+}
+
+function isDomainStopped(domain) {
+  return readContacted().some((x) => x.domain === String(domain || '').toLowerCase() && x.stopped);
+}
+
 function reload() {
   return (async () => {
     await flushAll(); // never lose the last few seconds of writes
@@ -278,8 +297,8 @@ module.exports = {
       ttfbMs: leadData.ttfbMs || 0,
       performanceScore: leadData.performanceScore || 50,
       issuesDetected: leadData.issuesDetected || [],
-      leadScore: leadData.leadScore || 50,
-      leadTier: leadData.leadTier || 'WARM',
+      leadScore: (leadData.leadScore ?? 50),
+      leadTier: (leadData.leadTier || 'WARM'),
       status: leadData.status || 'Review Needed',
       channelUsed: leadData.channelUsed || 'Email',
       lastContactDate: leadData.lastContactDate || null,
@@ -355,6 +374,9 @@ module.exports = {
   writeUsers,
   getContactedDomains,
   saveContactedDomain,
+  isDomainContacted,
+  markDomainStopped,
+  isDomainStopped,
   updateSettings: (newSettings) => {
     const current = readSettings();
     const merged = {
@@ -389,8 +411,12 @@ module.exports = {
       settings: {
         autopilotMinScore: settings.autopilotMinScore,
         senderName: settings.senderName,
-        senderEmail: settings.senderEmail
-      }
+        senderEmail: settings.senderEmail,
+        autopilotAutoEmail: settings.autopilotAutoEmail
+      },
+      contacted_domains: readContacted(),
+      activity: readActivity(),
+      users: readUsers()
     };
   },
   importJSON: (data, mode = 'merge') => {

@@ -84,6 +84,14 @@ ok('ruleScore: bloaty slow plumber scores HOT-range', () => {
   const s = lm.ruleScore(plumber, 'plan1');
   assert.equal(s, 100 - 4, `got ${s}`); // 70+15+10+5 = 100 → cap 96
 });
+ok('R28 scoreReasons: display math never diverges from ruleScore', () => {
+  const a = lm.ruleScoreReasons(plumber, 'plan1');
+  assert.equal(a.score, lm.ruleScore(plumber, 'plan1'), 'reasons score must equal real score');
+  assert(Array.isArray(a.reasons) && a.reasons.length > 0 && a.reasons.every((r) => typeof r === 'string'));
+  const b = lm.ruleScoreReasons({ ...hotelGroup, email: '' }, 'plan3');
+  assert.equal(b.score, lm.ruleScore({ ...hotelGroup, email: '' }, 'plan3'));
+});
+
 ok('plan3 score respects no-email penalty', () => {
   const s = lm.ruleScore({ ...hotelGroup, email: '' }, 'plan3');
   assert.equal(s, 60, `got ${s}`);
@@ -266,17 +274,163 @@ try {
     assert(!(r.lead.pitches && r.lead.pitches.coldEmail && r.lead.pitches.coldEmail.body), 'unreachable lead got a pitch!');
   });
 
-  await okAsync('unreachable lead can never be emailed', async () => {
-    const leadsWrap = await (await fetch(`${BASE}/api/leads`)).json();
+  await okAsync('unreachable lead: hidden from feed by default, never emailable (R28)', async () => {
+    // R28: quarantined leads must NOT appear in the default working feed…
+    const feed = await (await fetch(`${BASE}/api/leads`)).json();
+    assert(!(feed.leads || []).some(l => l.status === 'Unreachable' || l.leadTier === 'QUARANTINED'), 'quarantined lead leaked into the default feed!');
+    // …but must be there when explicitly asked for…
+    const leadsWrap = await (await fetch(`${BASE}/api/leads?includeQuarantined=1`)).json();
     const bad = (leadsWrap.leads || []).find(l => l.status === 'Unreachable');
-    assert(bad, 'no Unreachable lead present');
+    assert(bad, 'no Unreachable lead present even with includeQuarantined=1');
+    assert.equal(bad.leadScore, 0, 'quarantined lead must carry score 0');
+    assert.equal(bad.leadTier, 'QUARANTINED', 'quarantined lead must be tier QUARANTINED');
+    // …and the gate must refuse any send, with the honest reason.
     const r = await fetch(`${BASE}/api/leads/${bad.id}/outreach`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ channel: 'Email' }),
     });
     const b = await r.json();
     assert(r.status >= 400, 'email to Unreachable lead was allowed!');
-    assert(/Unreachable/.test(b.error || ''));
+    assert(/Unreachable/.test(b.error || ''), 'error must name the quarantine: ' + (b.error || ''));
+  });
+
+  await okAsync('R28 gate: every junk shape from the evidence pack is rejected at discovery', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const gate = cr(import.meta.url)('../services/quality-gate.js');
+    const JUNK = [
+      ['Find the internal energy of 1 kg of steam at', 'https://study.com/explanation/steam'],
+      ['Rocket Thrust Equation', 'https://libretexts.org/physics'],
+      ['What Is Thrust And Drag', 'https://skyteamaviation.com'],
+      ['Bajaj RE Auto Rickshaw Price in Burhanpur', 'https://tractorjunction.com/x'],
+      ['Current Local Time in Medchal Malkajgiri', 'https://timeanddate.com/x'],
+      ['PHEP_SupplementalGuidance_CASPER', 'https://cdc.gov/phep.pdf'],
+      ['personal', 'https://wordnik.com'],
+      ['Home', 'https://fas.harvard.edu'],
+      ['Chiropractor Near Me', 'https://100percentchiro.com'],
+      ['Technology Jobs at The Home Depot', 'https://homedepot.com/jobs'],
+      ['The Official Online Auction Site of MLB', 'https://mlb.com/auction'],
+      ['Physiotherapy Clinic Singapore', 'https://hellophysio.sg'],
+      ['Fees & Passes', 'https://nps.gov/romo'],
+      ['The Characteristics of a Monster', 'https://gradesfixer.com/essay'],
+      ['usb over cat6 3.0 extenders', 'https://newegg.com/search'],
+      ['HVAC heating and air conditioning equipment', 'https://trane.com/residential'],
+      ['Casey\'s Landscaping directory listing', 'https://cmac.ws/caseys'],
+      ['1.7', 'https://libretexts.org/1.7'],
+    ];
+    for (const [name, url] of JUNK) {
+      const r = gate.classifyCandidate({ name, url, market: 'US' });
+      assert(r.ok === false, `gate PASSED junk: ${name} (${r.reason || 'no reason'})`);
+      assert(r.reason && r.reason.length > 5, 'rejection must carry a reason');
+    }
+  });
+
+  await okAsync('R28 gate: real local businesses pass; geo leaks (.sg/.de/.be) do not; UK/AU do', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const gate = cr(import.meta.url)('../services/quality-gate.js');
+    const REAL = [
+      ['Bob\'s Plumbing Co', 'https://bobsplumbingdallas.com'],
+      ['Millard Roofing & Construction', 'https://millardroofingtampa.com'],
+      ['Summit Heating and Air Conditioning', 'https://summitheatingaz.com'],
+      ['Harrison Family Dentistry', 'https://harrisonfamilydental.com'],
+      ['A.R.M.S Moving & Storage', 'https://armsmovingogden.com'],
+      ['Somerset Electric, Inc.', 'https://somersetelectricny.com'],
+    ];
+    for (const [name, url] of REAL) {
+      const r = gate.classifyCandidate({ name, url, market: 'US' });
+      assert(r.ok === true, `gate REJECTED a real business: ${name} — ${r.reason}`);
+    }
+    for (const tld of ['https://summitheating.sg', 'https://plumbpros.com.sg', 'https://testtrade.be', 'https://testtrade.de', 'https://testtrade.in']) {
+      const r = gate.classifyCandidate({ name: 'Summit Heating and Air', url: tld, market: 'US' });
+      assert(r.ok === false && /geo leak/.test(r.reason), `geo leak allowed: ${tld} (${r.reason})`);
+    }
+    for (const tld of ['https://plumbers.co.uk', 'https://hvacpros.com.au']) {
+      const r = gate.classifyCandidate({ name: 'Leeds Plumbing Co', url: tld, market: 'UK' });
+      assert(r.ok === true, `home-market TLD rejected: ${tld} — ${r.reason}`);
+    }
+  });
+
+  await okAsync('R28 gate: email syntax + MX (injected) — the .orgmake class can never bounce again', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const gate = cr(import.meta.url)('../services/quality-gate.js');
+    assert(gate.validateEmail('info@treesandshrubsonline.orgmake').ok === true, 'syntax is valid — only MX catches this one');
+    assert(gate.validateEmail('not-an-email').ok === false);
+    assert(gate.validateEmail('x@@gmail.com').ok === false);
+    assert(gate.validateEmail('').ok === false);
+    gate.setMxResolver(async (dom) => (dom === 'realdomain.com' ? [{ exchange: 'mx.realdomain.com', priority: 5 }] : []));
+    assert(await gate.hasMX('owner@realdomain.com') === true, 'MX true case failed');
+    assert(await gate.hasMX('info@treesandshrubsonline.orgmake') === false, 'MX must fail-closed on NXDOMAIN');
+    assert(await gate.hasMX('info@nodomainhere.invalid') === false, 'MX must fail-closed on .invalid');
+  });
+
+  await okAsync('R28 gate: canEmail bouncer — dup sends, STOP list, quarantine, already-emailed (the MLB fix)', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const gate = cr(import.meta.url)('../services/quality-gate.js');
+    gate.setMxResolver(async (dom) => (dom === 'acmeplumbingdallas.com' ? [{ exchange: 'mx.acme.test', priority: 5 }] : []));
+    const fakeDb = { isDomainStopped: (d) => d === 'stoppedbiz.com', isDomainContacted: (d) => d === 'alreadygot.com' };
+    const base = { companyName: 'Acme Plumbing LLC', website: 'https://acmeplumbingdallas.com', email: 'owner@acmeplumbingdallas.com', status: 'Review Needed' };
+
+    assert((await gate.canEmail(base, fakeDb)).ok === true, 'clean lead must pass');
+
+    const dup = await gate.canEmail({ ...base, website: 'https://alreadygot.com', email: 'x@elsewhere.com' }, fakeDb, { auto: true });
+    assert(dup.ok === false && /ledger/.test(dup.reason), 'auto dup-domain send allowed: ' + dup.reason);
+    assert((await gate.canEmail({ ...base, website: 'https://alreadygot.com' }, fakeDb)).ok === true, 'manual re-send should stay a human decision');
+
+    const stop = await gate.canEmail({ ...base, website: 'https://stoppedbiz.com', email: 'x@stoppedbiz.com' }, fakeDb, { auto: true });
+    assert(stop.ok === false && /STOP/.test(stop.reason), 'STOP list ignored!');
+
+    const q = await gate.canEmail({ ...base, status: 'Unreachable' }, fakeDb);
+    assert(q.ok === false && /Unreachable/.test(q.reason), 'quarantined emailable!');
+
+    const hist = await gate.canEmail({ ...base, pitchHistory: [{ plan: 'plan1', channel: 'email', at: 'x' }] }, fakeDb, { auto: true });
+    assert(hist.ok === false && /already emailed/.test(hist.reason), 'second email to same lead allowed — that is the MLB bug');
+
+    const nomx = await gate.canEmail({ ...base, email: 'info@treesandshrubsonline.orgmake' }, fakeDb, { auto: true });
+    assert(nomx.ok === false && /mail server lookup failed/.test(nomx.reason), 'malformed-domain send allowed');
+  });
+
+  await okAsync('R28 ledger: every real send WRITES contacted_domains (was: never written — MLB emailed twice)', async () => {
+    const fs = await import('node:fs');
+    const prior = JSON.parse(fs.readFileSync('data/contacted_domains.json', 'utf8'));
+    const make = await (await fetch(`${BASE}/api/leads`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ companyName: 'Ledger Test Roofing LLC', website: 'https://ledger-test-roofing.com', email: 'owner@gmail.com', niche: 'Roofing', location: 'Dallas, TX' }),
+    })).json();
+    const lead = (make.lead || make.leadData || make).id ? (make.lead || make.leadData || make) : make;
+    const r = await fetch(`${BASE}/api/leads/${lead.id}/outreach`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ channel: 'Email' }),
+    });
+    const b = await r.json();
+    const res = b.result || b;
+    assert(res.success === true || res.mode === 'CLIENT_LAUNCH', 'send failed: ' + JSON.stringify(b).slice(0, 200));
+    const after = JSON.parse(fs.readFileSync('data/contacted_domains.json', 'utf8'));
+    assert(after.some((x) => x.domain === 'ledger-test-roofing.com'), `ledger not written! before=${prior.length} after=${after.length}`);
+  });
+
+  await okAsync('R28 outcomes + STOP: console can mark replied/dead and stop a domain forever', async () => {
+    const fs = await import('node:fs');
+    const gate = (await import('node:module')).createRequire(import.meta.url)('../services/quality-gate.js');
+    const make = await (await fetch(`${BASE}/api/leads`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ companyName: 'Outcome Test Plumbing LLC', website: 'https://outcome-test-plumbing.com', email: 'info@gmail.com', niche: 'Plumbing', location: 'Miami, FL' }),
+    })).json();
+    const lead = make.lead || make.leadData || make;
+    const o = await (await fetch(`${BASE}/api/leads/${lead.id}/outcome`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ outcome: 'Replied' }),
+    })).json();
+    assert(o.ok === true && o.lead.outcome === 'Replied', 'outcome not saved: ' + JSON.stringify(o).slice(0, 150));
+    const bad = await fetch(`${BASE}/api/leads/${lead.id}/outcome`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ outcome: 'Emoji-only gibberish' }),
+    });
+    assert(bad.status === 400, 'garbage outcome accepted!');
+    const s = await (await fetch(`${BASE}/api/leads/${lead.id}/stop`, { method: 'POST' })).json();
+    assert(s.ok === true && s.domain === 'outcome-test-plumbing.com', 'stop failed: ' + JSON.stringify(s).slice(0, 150));
+    const stored = JSON.parse(fs.readFileSync('data/contacted_domains.json', 'utf8')).find((x) => x.domain === 'outcome-test-plumbing.com');
+    assert(stored && stored.stopped === true, 'STOP flag not persisted');
+    const verdict = await gate.canEmail({ ...lead, status: s.lead.status }, { isDomainStopped: (d) => d === 'outcome-test-plumbing.com' });
+    assert(verdict.ok === false && /stop/i.test(verdict.reason), 'stopped lead still emailable: ' + verdict.reason);
   });
 
   await okAsync('console v3: single-app sidebar absorbs the CRM', async () => {
@@ -445,24 +599,27 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
       await new Promise((r) => mock.on('listening', r));
       const { createRequire: cr } = await import('node:module');
       const req2 = cr(import.meta.url);
-      const prev = { k: process.env.RESEND_API_KEY, u: process.env.RESEND_API_URL, h: process.env.SMTP_HOST, u2: process.env.SMTP_USER, f: process.env.SMTP_FROM };
+      const prev = { k: process.env.RESEND_API_KEY, u: process.env.RESEND_API_URL, h: process.env.SMTP_HOST, u2: process.env.SMTP_USER, f: process.env.SMTP_FROM, r: process.env.REPLY_TO_EMAIL };
       try {
         process.env.RESEND_API_KEY = 're_test_key';
         process.env.RESEND_API_URL = `http://127.0.0.1:${mock.address().port}/emails`;
         process.env.SMTP_FROM = 'evan@bespoke-hq.com';
         process.env.SMTP_USER = 'evan@bespoke-hq.com';
+        process.env.REPLY_TO_EMAIL = 'anubhavtiwari4004@gmail.com';
         const emailer = req2('../services/emailer.js');
 
         const good = await emailer.sendRawMail('admin@gmail.com', 'Your code', '123456');
         assert(good.ok === true && good.via === 'resend', 'resend path failed: ' + JSON.stringify(good));
         assert(seen.headers.authorization === 'Bearer re_test_key', 'bearer header missing');
-        assert(seen.body.to && seen.body.to[0] === 'admin@gmail.com' && seen.body.text === '123456' && /evan@bespoke-hq\.com>?$/.test(seen.body.from), 'resend payload wrong: ' + JSON.stringify(seen.body));
+                assert(seen.body.to && seen.body.to[0] === 'admin@gmail.com' && seen.body.text === '123456' && /evan@bespoke-hq\.com>?$/.test(seen.body.from), 'resend payload wrong: ' + JSON.stringify(seen.body));
+        assert(seen.body.reply_to === 'anubhavtiwari4004@gmail.com', 'reply_to missing from payload');
 
         seen.status = 403;
         const bad = await emailer.sendRawMail('admin@gmail.com', 's', 'b');
         assert(bad.ok === false && /Resend send failed/.test(bad.error) && /verif/i.test(bad.error), 'resend failure must fail closed with hint: ' + JSON.stringify(bad));
 
         delete process.env.RESEND_API_KEY;
+        delete process.env.REPLY_TO_EMAIL;
         delete process.env.SMTP_FROM;
         delete process.env.SMTP_USER;
         const none = await emailer.sendRawMail('admin@gmail.com', 's', 'b');
@@ -473,6 +630,7 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
         if (prev.h === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = prev.h;
         if (prev.u2 === undefined) delete process.env.SMTP_USER; else process.env.SMTP_USER = prev.u2;
         if (prev.f === undefined) delete process.env.SMTP_FROM; else process.env.SMTP_FROM = prev.f;
+        if (prev.r === undefined) delete process.env.REPLY_TO_EMAIL; else process.env.REPLY_TO_EMAIL = prev.r;
         mock.close();
       }
     });

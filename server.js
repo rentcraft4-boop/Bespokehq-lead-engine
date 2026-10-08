@@ -140,6 +140,13 @@ app.get('/api/leads', (req, res) => {
   const { status, tier, channel, contactType, search, sortBy, sortOrder } = req.query;
   let leads = db.getLeads();
 
+  // R28: quarantined leads stay out of the working feed unless explicitly asked for
+  if (!status && req.query.includeQuarantined !== '1') {
+    const qCount = leads.filter(l => l.status === 'Unreachable' || l.leadTier === 'QUARANTINED').length;
+    leads = leads.filter(l => !(l.status === 'Unreachable' || l.leadTier === 'QUARANTINED'));
+    res.set('X-Quarantined-Count', String(qCount));
+  }
+
   // Filters
   if (status && status !== 'ALL') {
     if (status === 'Review Needed') {
@@ -226,6 +233,27 @@ app.delete('/api/leads/:id', (req, res) => {
   res.json({ ok: true, message: 'Lead deleted' });
 });
 
+const OUTCOMES = ['Replied', 'Interested', 'Not now', 'Dead', ''];
+app.post('/api/leads/:id/outcome', (req, res) => {
+  const outcome = req.body && req.body.outcome;
+  if (!OUTCOMES.includes(outcome)) return res.status(400).json({ ok: false, error: 'outcome must be one of: ' + OUTCOMES.filter(Boolean).join(', ') });
+  const lead = db.getLead(req.params.id);
+  if (!lead) return res.status(404).json({ ok: false, error: 'Lead not found' });
+  const updated = db.updateLead(req.params.id, { outcome: outcome || null, lastOutcomeAt: outcome ? new Date().toISOString() : null });
+  db.logEvent('outcome', `${lead.companyName || 'Lead'} marked ${outcome || '(cleared)'}`);
+  res.json({ ok: true, lead: updated });
+});
+
+app.post('/api/leads/:id/stop', (req, res) => {
+  const lead = db.getLead(req.params.id);
+  if (!lead) return res.status(404).json({ ok: false, error: 'Lead not found' });
+  const host = require('./services/quality-gate').hostnameOf(lead.website || '');
+  if (host) db.markDomainStopped(host, 'stopped from console');
+  const updated = db.updateLead(req.params.id, { status: 'Stopped' });
+  db.logEvent('stop', `${lead.companyName || 'Lead'} STOPPED — domain ${host || '(unknown)'} can never be contacted again`);
+  res.json({ ok: true, lead: updated, domain: host });
+});
+
 app.post('/api/leads/clear-all', (req, res) => {
   db.clearAllLeads();
   res.json({ ok: true, message: 'All leads cleared successfully', stats: db.getStats() });
@@ -282,6 +310,7 @@ app.post('/api/leads/:id/audit-and-score', async (req, res) => {
     const updated = db.updateLead(lead.id, {
       ...auditData,
       leadScore: aiResult.leadScore,
+      scoreReasons: aiResult.scoreReasons || [],
       leadTier: aiResult.leadTier,
       issuesDetected: aiResult.issuesSummary || auditData.issuesDetected,
       pitches: aiResult.pitches,
