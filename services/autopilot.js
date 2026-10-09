@@ -202,8 +202,12 @@ class AutopilotService {
           } catch (e) {}
 
           // 5. Automated Outreach if score meets threshold and autoEmail is enabled
+          if (dailySentCount(db.getLeads()) >= sendCap()) {
+            this.currentAction = 'Daily send cap reached — leads queue for tomorrow (AUTO_SEND_DAILY_CAP)';
+            console.log(`⚡ [Autopilot] Daily send cap (${sendCap()}) reached — auto-email paused until tomorrow`);
+          }
           if (lead.leadScore >= minScore) {
-            if (lead.email && autoEmailEnabled && lead.status !== 'Unreachable') {
+            if (lead.email && autoEmailEnabled && lead.status !== 'Unreachable' && dailySentCount(db.getLeads()) < sendCap()) {
               this.currentAction = `Auto-dispatching pitch to ${lead.companyName} (${lead.email})...`;
               console.log(`⚡ [Autopilot] Auto-emailing ${lead.companyName} (${lead.email}) [Score: ${lead.leadScore}]`);
 
@@ -239,7 +243,7 @@ class AutopilotService {
     const pendingLeads = leads.filter(l => (l.status === 'Review Needed' || l.status === 'Discovered') && l.status !== 'Unreachable' && l.leadTier !== 'QUARANTINED');
 
     for (const lead of pendingLeads.slice(0, 5)) {
-      if (lead.email && lead.leadScore >= minScore) {
+      if (lead.email && lead.leadScore >= minScore && dailySentCount(db.getLeads()) < sendCap()) {
         try {
           await emailer.sendOutreachEmail(lead.id, undefined, undefined, { auto: true });
           this.stats.autoOutreachedCount++;
@@ -273,7 +277,7 @@ class AutopilotService {
         }
 
         // Send outreach email if email exists, autoEmail is enabled, and score qualifies
-        if (current.email && autoEmailEnabled && current.leadScore >= minScore) {
+        if (current.email && autoEmailEnabled && current.leadScore >= minScore && dailySentCount(db.getLeads()) < sendCap()) {
           await emailer.sendOutreachEmail(current.id, undefined, undefined, { auto: true });
           this.stats.autoOutreachedCount++;
           processedCount++;
@@ -295,3 +299,21 @@ class AutopilotService {
 }
 
 module.exports = new AutopilotService();
+
+/* ── R29 send-rate protection ──
+   A brand-new domain lives and dies by its sender reputation (we learned this the hard
+   way: 6.8% bounce rate from batch one). AUTO_SEND_DAILY_CAP throttles AUTOmatic sends;
+   your manual, hand-picked sends are never blocked. Default 30 — inside Resend's free
+   100/day, with headroom for sign-in codes and admin resets. */
+function sendCap() {
+  const v = parseInt(process.env.AUTO_SEND_DAILY_CAP || '', 10);
+  return Number.isFinite(v) && v > 0 ? v : 30;
+}
+function dailySentCount(leads, now = new Date()) {
+  const day = now.toISOString().slice(0, 10);
+  return (leads || []).reduce((n, l) => n + (Array.isArray(l.pitchHistory)
+    ? l.pitchHistory.filter((e) => e && e.channel === 'email' && String(e.at || '').slice(0, 10) === day).length
+    : 0), 0);
+}
+module.exports.sendCap = sendCap;
+module.exports.dailySentCount = dailySentCount;

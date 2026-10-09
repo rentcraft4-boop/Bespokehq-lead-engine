@@ -300,6 +300,7 @@ class DiscoveryService {
       leadScore: aiResult.leadScore,
       leadTier: aiResult.leadTier,
       scoreReasons: aiResult.scoreReasons || [],
+      outreachVariant: aiResult.outreachVariant || '',
       issuesDetected: aiResult.issuesSummary || combinedData.issuesDetected,
       pitches: aiResult.pitches,
       status: 'Review Needed',

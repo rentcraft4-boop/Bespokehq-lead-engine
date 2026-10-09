@@ -112,6 +112,17 @@ class AuditorService {
       performanceScore -= 30;
     }
 
+    // R29 AEO: can AI search engines (ChatGPT, Google AI, Perplexity) even read this business?
+    const hasSchema = $('script[type="application/ld+json"]').length > 0;
+    if (!hasSchema) {
+      issuesDetected.push('Invisible to AI search — no structured data (schema.org) for assistants to read');
+      performanceScore -= 10;
+    }
+    if (!metaDescription) {
+      issuesDetected.push('No meta description — Google writes its own snippet');
+      performanceScore -= 5;
+    }
+
     performanceScore = Math.max(10, Math.min(100, performanceScore));
 
     // Scrape Contacts & Socials with Deep Crawler (Homepage + Contact Page)
@@ -138,6 +149,7 @@ class AuditorService {
       companyName,
       pageTitle,
       metaDescription,
+      hasSchema,
       techStack,
       ttfbMs,
       performanceScore,

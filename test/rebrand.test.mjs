@@ -177,7 +177,8 @@ function baseEnv() {
 }
 
 const server = spawn('node', ['server.js'], {
-  cwd: ROOT, env: { ...baseEnv(), PORT: '5099', NODE_ENV: 'test', AUTH_OFF: '1' },
+  cwd: ROOT, env: { ...baseEnv(), PORT: '5099', NODE_ENV: 'test', AUTH_OFF: '1',
+    SENDER_ADDRESS: '100 Test St, Suite 2, Dallas, TX 75201', BOOKING_URL: 'https://cal.com/bespokehq/15min' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let serverLog = '';
@@ -431,6 +432,127 @@ try {
     assert(stored && stored.stopped === true, 'STOP flag not persisted');
     const verdict = await gate.canEmail({ ...lead, status: s.lead.status }, { isDomainStopped: (d) => d === 'outcome-test-plumbing.com' });
     assert(verdict.ok === false && /stop/i.test(verdict.reason), 'stopped lead still emailable: ' + verdict.reason);
+  });
+
+  await okAsync('R29 auditor: structured-data check — AI-search visibility is now measured', async () => {
+    const httpd = await import('node:http');
+    const GOOD = `<!doctype html><html><head><title>Harrison Plumbing LLC</title><meta name="description" content="Plumbers in Dallas"><script type="application/ld+json">{"@type":"LocalBusiness"}</script></head><body><a href="mailto:owner@harrisonplumbing.example">mail</a><a href="tel:2145551234">call</a></body></html>`;
+    const BAD = `<!doctype html><html><head><title>Harrison Plumbing LLC</title></head><body><a href="mailto:owner@harrisonplumbing.example">mail</a></body></html>`;
+    const hits = { good: 0, bad: 0 };
+    const mock = httpd.createServer((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      const want = req.url.includes('good') ? GOOD : BAD;
+      hits[req.url.includes('good') ? 'good' : 'bad']++;
+      res.end(want);
+    }).listen(0);
+    await new Promise((r) => mock.on('listening', r));
+    const { createRequire: cr } = await import('node:module');
+    const auditor = cr(import.meta.url)('../services/auditor.js');
+    try {
+      const withSchema = await auditor.auditWebsite(`http://127.0.0.1:${mock.address().port}/good`);
+      assert(withSchema.hasSchema === true, 'hasSchema must be true when JSON-LD present');
+      assert(!withSchema.issuesDetected.some((i) => /AI search/i.test(i)), 'AI-search issue fired despite schema!');
+      const noSchema = await auditor.auditWebsite(`http://127.0.0.1:${mock.address().port}/bad`);
+      assert(noSchema.hasSchema === false, 'hasSchema must be false without JSON-LD');
+      assert(noSchema.issuesDetected.some((i) => /Invisible to AI search/.test(i)), 'AEO issue not recorded');
+      assert(noSchema.issuesDetected.some((i) => /meta description/i.test(i)), 'meta-description issue not recorded');
+    } finally { mock.close(); }
+  });
+
+  await okAsync('R29 variants: audit-driven A/B — slow site → A-speed, no schema → B-ai, deterministic per lead', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const lm = cr(import.meta.url)('../services/lmStudio.js');
+    const slowLead = { id: 'a-1', companyName: 'Harrison Plumbing LLC', contactPerson: 'John Smith', niche: 'Plumbers', location: 'Dallas, TX', ttfbMs: 3100, techStack: ['WordPress'], issuesDetected: ['Slow mobile load costs enquiries'], hasSchema: true };
+    const blindLead = { id: 'b-1', companyName: 'Summit Roofing LLC', contactPerson: 'Jane Roe', niche: 'Roofers', location: 'Tampa, FL', ttfbMs: 400, techStack: [], issuesDetected: ['Invisible to AI search — no structured data (schema.org) for assistants to read'], hasSchema: false };
+    const va = lm.pickVariant(slowLead);
+    const vb = lm.pickVariant(blindLead);
+    assert.equal(va, 'A-speed', 'slow audited lead must take A-speed');
+    assert.equal(vb, 'B-ai', 'schema-less lead must take B-ai');
+    const fa = lm.generateSmartFallback(slowLead);
+    const fb = lm.generateSmartFallback(blindLead);
+    assert(fa.pitches.coldEmail.body.includes('3.1s') && fa.pitches.coldEmail.body.includes('WordPress'), 'A-speed lost the measured facts');
+    const bb = fb.pitches.coldEmail.body;
+    assert(bb.includes('structured data') && /ChatGPT/.test(bb) && bb.includes('was nowhere in those results') && bb.includes('AEO audit'), 'B-ai lost the receipt structure');
+    assert.equal(fb.pitches.coldEmail.subject, "ChatGPT can't find Summit Roofing LLC", 'B-ai subject wrong');
+    assert.equal(fa.outreachVariant, 'A-speed', 'variant not stamped on fallback result');
+    assert.equal(lm.pickVariant(slowLead), va, 'variant must be deterministic per lead');
+    for (const f of [fa, fb]) {
+      const words = f.pitches.coldEmail.body.split(/\s+/).length;
+      assert(words <= 140, `plan1 pitch too long: ${words} words`);
+      assert(f.pitches.coldEmail.body.includes('$1,000 build + $200/month care plan'), 'offer facts missing');
+      assert(f.pitches.coldEmail.body.includes('Founder, BeSpokeHQ · bespoke-hq.com'), 'sign-off missing');
+    }
+  });
+
+  await okAsync('R29.1 competitor receipts: pitch names real rivals; hygiene excludes quarantined', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const lm = cr(import.meta.url)('../services/lmStudio.js');
+    const db = cr(import.meta.url)('../services/db.js');
+    const base = { niche: 'Test Roofers R29', location: 'Testville, TX' };
+    const c1 = db.createLead({ ...base, companyName: 'Apex Roofing Pros LLC', website: 'https://apexroofpros.com', status: 'Review Needed', leadScore: 80, leadTier: 'HOT' });
+    const c2 = db.createLead({ ...base, companyName: 'Ironclad Roofing Co', website: 'https://ironcladroofing.com', status: 'Review Needed', leadScore: 75, leadTier: 'WARM' });
+    const target = { id: 'r29-target', companyName: 'Summit Roofing LLC', contactPerson: 'Jane Roe', niche: 'Test Roofers R29', location: 'Testville, TX', ttfbMs: 400, techStack: [], issuesDetected: ['Invisible to AI search — no structured data (schema.org) for assistants to read'], hasSchema: false, website: 'https://summitroofs.com' };
+    const comps = lm.competitorNames(target);
+    assert(comps.includes('Apex Roofing Pros LLC') && comps.includes('Ironclad Roofing Co'), 'competitors not found: ' + JSON.stringify(comps));
+    const fb = lm.generateSmartFallback(target);
+    const body = fb.pitches.coldEmail.body;
+    assert(body.includes('Apex Roofing Pros LLC'), 'pitch lacks the competitor receipt');
+    assert(body.includes('was nowhere in those results'), 'receipt sting missing');
+    assert(body.includes('AEO audit'), 'free-audit CTA missing');
+    assert(body.includes("$1,000 build + $200/month care plan"), 'offer facts missing');
+    assert(body.split(/\s+/).length <= 145, 'receipt pitch too long');
+    db.updateLead(c1.id, { status: 'Unreachable', leadTier: 'QUARANTINED' });
+    const comps2 = lm.competitorNames(target);
+    assert(!comps2.includes('Apex Roofing Pros LLC'), 'quarantined competitor was named!');
+    db.deleteLead(c1.id); db.deleteLead(c2.id);
+  });
+
+  await okAsync('R29 send-time: booking CTA + CAN-SPAM footer (address + STOP) on every send; variant in ledger', async () => {
+    // NOTE: the test server is a child process — its env is snapshotted at boot
+    // (rig sets SENDER_ADDRESS + BOOKING_URL) and it uses REAL DNS MX lookups.
+    // CLIENT_LAUNCH only builds a mailto (nothing is delivered).
+    {
+      const make = await (await fetch(`${BASE}/api/leads`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ companyName: 'CapTest Plumbing LLC', website: 'https://capprotestplumbing.com', email: 'owner@gmail.com', niche: 'Plumbing', location: 'Dallas, TX' }),
+      })).json();
+      const lead = make.lead || make.leadData || make;
+      await fetch(`${BASE}/api/leads/${lead.id}`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ outreachVariant: 'A-speed' }),
+      });
+      const b = await (await fetch(`${BASE}/api/leads/${lead.id}/outreach`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ channel: 'Email' }),
+      })).json();
+      const res = b.result || b;
+      assert(res.success === true, 'send failed: ' + JSON.stringify(b).slice(0, 150));
+      const body = decodeURIComponent((res.mailtoUrl || '').split('body=')[1] || '');
+      assert(body.includes('100 Test St, Suite 2, Dallas, TX 75201'), 'physical address missing from footer');
+      assert(body.includes('https://cal.com/bespokehq/15min'), 'booking CTA missing');
+      assert(/reply\s*stop/i.test(body), 'STOP opt-out missing');
+      const stored = await (await fetch(`${BASE}/api/leads/${lead.id}`)).json();
+      const entry = (stored.lead ? stored.lead.pitchHistory : stored.pitchHistory) || [];
+      assert(entry.length > 0 && entry[entry.length - 1].variant === 'A-speed', 'variant not recorded in pitchHistory');
+    }
+  });
+
+  await okAsync('R29 daily cap: AUTO_SEND_DAILY_CAP counts real sends and throttles autopilot only', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const autopilot = cr(import.meta.url)('../services/autopilot.js');
+    assert.equal(autopilot.sendCap(), 30, 'default cap must be 30');
+    process.env.AUTO_SEND_DAILY_CAP = '5';
+    assert.equal(autopilot.sendCap(), 5, 'env override failed');
+    delete process.env.AUTO_SEND_DAILY_CAP;
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const n = autopilot.dailySentCount([
+      { pitchHistory: [{ channel: 'email', at: today + 'T10:00:00Z' }, { channel: 'email', at: today + 'T11:00:00Z' }] },
+      { pitchHistory: [{ channel: 'email', at: yesterday + 'T10:00:00Z' }] },
+      { pitchHistory: [] },
+      {},
+    ]);
+    assert.equal(n, 2, `dailySentCount wrong: ${n} (must count today's email sends only)`);
   });
 
   await okAsync('console v3: single-app sidebar absorbs the CRM', async () => {

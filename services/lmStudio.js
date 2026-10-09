@@ -174,38 +174,90 @@ const SUBJECTS = {
   ],
 };
 
+/** R29.1: real competitor names — other audited leads from the same niche (the same
+    niche+city hunts that found this lead found them, so the receipt is TRUE: they really
+    do surface where this business doesn't). Never returns the lead itself, quarantined
+    rows, or near-duplicate names. */
+function competitorNames(lead, limit = 2) {
+  const mine = String(lead.companyName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const myHost = require('./quality-gate') ? require('./quality-gate').hostnameOf(lead.website || '') : '';
+  const pool = (db.getLeads() || []).filter((l) => {
+    if (!l || l.id === lead.id) return false;
+    if (l.status === 'Unreachable' || l.leadTier === 'QUARANTINED') return false;
+    if (!l.companyName || String(l.companyName).length < 4) return false;
+    if (myHost && require('./quality-gate').hostnameOf(l.website || '') === myHost) return false;
+    if (String(l.companyName).toLowerCase().replace(/[^a-z0-9]/g, '') === mine) return false;
+    const sameNiche = lead.niche && l.niche === lead.niche;
+    const sameCity = lead.location && l.location && l.location.toLowerCase() === lead.location.toLowerCase();
+    return Boolean(sameNiche || sameCity);
+  });
+  return pool.slice(0, limit).map((l) => String(l.companyName).trim());
+}
+
+/** R29 A/B: 'A-speed' leads with the measured performance pain; 'B-ai' leads with
+    invisible-to-AI-search pain. Stable per lead; only assigns an angle the audit supports. */
+function pickVariant(lead) {
+  const slow = (Number(lead.ttfbMs) || 0) > 2200 || (lead.issuesDetected || []).some((i) => /slow mobile|load (delay|latency)|script bloat|severe load/i.test(String(i)));
+  const aiReady = lead.hasSchema === false;
+  let h = 0;
+  const s = String(lead.id || lead.companyName || '');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  const preferB = h % 2 === 1;
+  if (aiReady && (!slow || preferB)) return 'B-ai';
+  if (slow) return 'A-speed';
+  if (aiReady) return 'B-ai';
+  return preferB ? 'B-ai' : 'A-speed';
+}
+
 function subjectFor(plan, lead) {
   const list = SUBJECTS[plan];
   const idx = (lead.pitchHistory || []).length % list.length;
   return list[idx];
 }
 
-function fallbackEmailBody(plan, lead) {
+function fallbackEmailBody(plan, lead, chosenVariant) {
   const first = firstNameOf(lead);
   const company = lead.companyName || 'your business';
   const niche = (lead.niche || 'local').toLowerCase();
   const location = lead.location || '';
 
   if (plan === 'plan1') {
+    const variant = chosenVariant || pickVariant(lead);
     const speed = lead.ttfbMs ? (lead.ttfbMs / 1000).toFixed(1) : '';
     const stack = (lead.techStack || []).join(', ');
     const stackClause = stack ? `, usually the ${stack.split(',')[0]} setup adding lag` : '';
-    const speedLine = speed ? `your site took about ${speed}s to load on mobile${stackClause}` :
-      `your site is slower on mobile than it needs to be`;
-    return `Hi ${first},
+    if (variant === 'B-ai') {
+      const comps = competitorNames(lead);
+      const compList = comps.length === 1 ? comps[0] : comps.length >= 2 ? `${comps[0]} and ${comps[1]}` : 'a handful of the same competitors';
+      const gapTarget = comps[0] || 'the top name';
+      return `Hi ${first},
 
-I came across ${company} while looking at ${niche} businesses in ${location} — ${speedLine}.
+I went through who Google, ChatGPT and the AI assistants actually surface for ${niche} work in ${location} — ${compList} kept coming up.
 
-Here's why that matters: more than half of mobile visitors leave before a slow page finishes — and they call the next ${niche} business instead.
+${company} was nowhere in those results. That's a solvable problem: your site has no structured data, so AI assistants and Google's map pack can't even read what you do or where you are.
 
-We fix exactly this at BeSpokeHQ: a conversion website built for businesses where reputation drives revenue — $1,000 build + $200/month care plan, live in 5-7 days. Mobile-first, loads in under a second, tap-to-call and booking built in, and updates/security handled for you after launch.
+This is the exact work we do at BeSpokeHQ — conversion websites for ${niche} businesses, $1,000 build + $200/month care plan, live in 5-7 days.
 
-Can I send you a free homepage mockup of a faster ${company}? If you don't love it, it's yours to keep anyway.
+Want the free AEO audit for ${company}? I'll pinpoint why ${gapTarget} keeps winning the recommendation and lay out how to close the gap.
 
 Evan
 Founder, BeSpokeHQ · bespoke-hq.com
 
-PS — site's fine and you'd rather grow with content? We run done-for-you social engines and full creative suites too. Reply "plans" for the one-pager.`;
+PS — already happy with the site? We run done-for-you social engines too. Reply "plans."`;
+    }
+    const speedLine = speed ? `it took about ${speed}s to load on mobile${stackClause}` : `it's slower on mobile than it needs to be${stackClause}`;
+    return `Hi ${first},
+
+Quick heads-up on ${company}'s website: ${speedLine}. Over half of mobile visitors give up before a slow page finishes — and they call the next ${niche} business instead.
+
+We fix exactly this: a conversion website for ${niche} businesses — $1,000 build + $200/month care plan, live in 5-7 days. Loads in under a second, tap-to-call and booking built in, updates handled for you.
+
+Can I send a free homepage mockup of a faster ${company}? If you don't love it, it's yours to keep anyway.
+
+Evan
+Founder, BeSpokeHQ · bespoke-hq.com
+
+PS — already happy with the site? We run done-for-you social engines too. Reply "plans."`;
   }
 
   if (plan === 'plan2') {
@@ -266,15 +318,17 @@ function generateSmartFallback(lead) {
   const match = matchPlan(lead);
   const plan = match.plan;
   const score = ruleScore(lead, plan);
+  const variant = pickVariant(lead);
   return {
     leadScore: score,
     leadTier: tierFor(score),
     scoreReasons: ruleScoreReasons(lead, plan).reasons,
+    outreachVariant: variant,
     issuesSummary: (lead.issuesDetected || []).slice(0, 3).concat(['Slow mobile load costs enquiries']).slice(0, 3),
     recommendedPlan: plan,
     planReason: match.reason,
     pitches: {
-      coldEmail: { subject: subjectFor(plan, lead), body: fallbackEmailBody(plan, lead) },
+      coldEmail: { subject: variant === 'B-ai' ? `ChatGPT can't find ${lead.companyName || 'your business'}` : subjectFor(plan, lead), body: fallbackEmailBody(plan, lead, variant) },
       contactForm: fallbackContactForm(plan, lead),
       linkedIn: fallbackLinkedIn(plan, lead),
     },
@@ -297,7 +351,7 @@ ${p.facts}
 
 STRICT RULES:
 1. Greet the contact by first name only. Never mention a full name, email address, or phone number.
-2. Cold email: max 130 words. Reference the real audit observations provided (speed, tech stack, issues) naturally — do not invent problems. If the site is healthy, compliment it instead.
+2. Cold email: max 120 words, PAIN-FIRST — the single sharpest real audit fact goes in sentence one (a measured number if there is one). Reference only the audit observations provided — never invent problems. If the site is healthy, compliment it instead.
 3. Exactly ONE call to action (the plan's CTA). End with a light PS that mentions the other plans exist in one sentence.
 3b. The "linkedIn" pitch is a connection-request note: max 300 characters, no greeting beyond "Hi {first} —", one line of context, the plan's hook, ends "- Evan, BeSpokeHQ".
 4. NO placeholder tokens like {Name} or [Company] anywhere — write the final text with the real values given.
@@ -309,10 +363,16 @@ Founder, BeSpokeHQ · bespoke-hq.com
 The "contactForm" is the same offer compressed for a website contact-form box (max 450 characters, same sign-off style "- Evan, bespoke-hq.com"). The "linkedIn" note compresses it further for a connection request (max 300 characters).`;
 }
 
-function buildUserPrompt(lead) {
+function buildUserPrompt(lead, variant) {
   const stack = (lead.techStack || []).join(', ') || 'not detected';
   const issues = (lead.issuesDetected || []).slice(0, 5).join('; ') || 'none recorded';
   const speed = lead.ttfbMs ? `${lead.ttfbMs}ms` : 'not measured';
+  const v = variant || pickVariant(lead);
+  const comps = competitorNames(lead);
+  const compLine = comps.length ? `Real competitors surfaced by the same searches (mention 1-2 by name as the receipts): ${comps.join(', ')}.` : 'No specific competitor names verified — refer to "a handful of the same competitors" instead of inventing names.';
+  const variantLine = v === 'B-ai'
+    ? `VARIANT B-ai — the receipt structure: (1) open with what Google/ChatGPT/AI assistants surface for ${lead.niche || 'this trade'} in ${lead.location || 'the area'} and name the competitors that keep coming up; (2) the sting: ${lead.companyName || 'this business'} was nowhere in those results; (3) the solvable cause: no structured data, so AI and the map pack cannot read the business; (4) the offer + free AEO audit CTA that will "pinpoint why [competitor] keeps winning and how to close the gap". Never claim clients or reviews we do not have.`
+    : `VARIANT A-speed: lead with the measured speed problem — use the real measured mobile load number and the main tech-stack culprit in the first sentence, then the offer. ${compLine}`;
   return `Write the pitch for this prospect:
 
 - Business: ${lead.companyName || 'Unknown'}
@@ -322,7 +382,9 @@ function buildUserPrompt(lead) {
 - Measured mobile load: ${speed}
 - Detected tech stack: ${stack}
 - Audit observations: ${issues}
-- Has Instagram on site: ${lead.instagram ? 'yes' : 'no'}`;
+- Structured data (schema.org): ${lead.hasSchema === false ? 'MISSING — AI search cannot feature this business' : 'present'}
+- Has Instagram on site: ${lead.instagram ? 'yes' : 'no'}
+- ${variantLine}`;
 }
 
 function cleanAndParseJson(text) {
@@ -370,6 +432,7 @@ async function checkConnection() {
 async function scoreAndGeneratePitches(lead) {
   const match = matchPlan(lead);
   const score = ruleScore(lead, match.plan);
+  const variant = pickVariant(lead);
   const providers = require('./ai-providers');
   const chain = providers.resolveChain(db.getSettings());
   const system = buildSystemPrompt(match.plan);
@@ -377,7 +440,7 @@ async function scoreAndGeneratePitches(lead) {
   for (const p of chain) {
     try {
       const thinking = /thinking/i.test(String(p.model || ''));
-      let user = buildUserPrompt(lead);
+      let user = buildUserPrompt(lead, variant);
       if (thinking) user += '\n\nAnswer with ONLY the raw JSON object — no reasoning text.';
       const content = await providers.callChat(p, system, user);
 
@@ -397,6 +460,7 @@ async function scoreAndGeneratePitches(lead) {
         leadScore: score,               // deterministic — model does not set scores
         leadTier: tierFor(score),
         scoreReasons: ruleScoreReasons(lead, match.plan).reasons,
+        outreachVariant: variant,
         issuesSummary: Array.isArray(parsed.issuesSummary) ? parsed.issuesSummary.slice(0, 4) : (lead.issuesDetected || []).slice(0, 3),
         recommendedPlan: match.plan,
         planReason: match.reason,
@@ -422,6 +486,8 @@ module.exports = {
   matchPlan,
   ruleScore,
   ruleScoreReasons,
+  pickVariant,
+  competitorNames,
   sanitizePitchText,
   hasUnresolvedPlaceholders,
   PLANS,

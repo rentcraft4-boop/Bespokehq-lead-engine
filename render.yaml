@@ -16,20 +16,26 @@ services:
       - key: ADMIN_EMAILS
         value: anubhavtiwari4004@gmail.com,evan595404@gmail.com
       - key: TIDB_URL
-        sync: false # paste in dashboard: mysql://user:pass@host:4000/dbname
+        sync: false        # paste in dashboard: mysql://user:pass@host:4000/dbname
       - key: GROQ_API_KEY
-        sync: false # gsk_… (console.groq.com/keys)
+        sync: false        # gsk_… (console.groq.com/keys)
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT
         value: "587"
       - key: SMTP_USER
-        sync: false # your Gmail address (also the OTP/reset sender)
+        sync: false        # your Gmail address (also the OTP/reset sender)
       - key: SMTP_PASS
-        sync: false # Gmail app password (16 chars)
+        sync: false        # Gmail app password (16 chars)
       - key: SMTP_FROM
-        sync: false # your VERIFIED Resend domain address, e.g. evan@bespoke-hq.com
+        sync: false        # your VERIFIED Resend domain address, e.g. evan@bespoke-hq.com
       - key: RESEND_API_KEY
-        sync: false # REQUIRED on Render: SMTP ports are blocked → email goes over HTTPS
+        sync: false        # REQUIRED on Render: SMTP ports are blocked → email goes over HTTPS
       - key: REPLY_TO_EMAIL
-        sync: false # your Gmail — prospect replies land in your inbox
+        sync: false        # your Gmail — prospect replies land in your inbox
+      - key: SENDER_ADDRESS
+        sync: false        # CAN-SPAM: real postal address in every pitch footer
+      - key: BOOKING_URL
+        sync: false        # optional Cal.com link as alternate CTA
+      - key: AUTO_SEND_DAILY_CAP
+        value: "30"        # autopilot auto-send ceiling per day

@@ -153,7 +153,14 @@ async function sendOutreachEmail(leadId, customSubject, customBody, opts = {}) {
 
   const subject = resolveAndCheck(rawSubject, lead);
   let body = resolveAndCheck(rawBody, lead);
-  if (opts.auto && !/reply\s*stop/i.test(body)) body += OPT_OUT;
+  // R29: booking link (Cal.com etc.) as an alternate CTA — only if not already in the pitch
+  const booking = (process.env.BOOKING_URL || '').trim();
+  if (booking && !body.includes(booking)) body += `\n\nPrefer a quick call? Grab 15 minutes: ${booking}`;
+  // R29 compliance footer — CAN-SPAM needs a physical address + easy opt-out on EVERY send,
+  // automated or not. Appended at send time so stored pitches always carry fresh details.
+  if (!/reply\s*stop/i.test(body)) body += OPT_OUT;
+  const senderAddr = (process.env.SENDER_ADDRESS || '').trim();
+  if (senderAddr) body += `\n\nBeSpokeHQ · ${senderAddr}`;
 
   const hasTransport = Boolean((process.env.RESEND_API_KEY || '').trim()) || Boolean(getTransporter());
 
@@ -215,7 +222,9 @@ function markSent(lead, mode) {
   const host = qualityGate.hostnameOf(lead.website || '');
   if (host) db.saveContactedDomain(host);
   const history = Array.isArray(lead.pitchHistory) ? lead.pitchHistory.slice() : [];
-  history.push({ plan: lead.recommendedPlan || 'plan1', channel: 'email', at: new Date().toISOString() });
+  const entry = { plan: lead.recommendedPlan || 'plan1', channel: 'email', at: new Date().toISOString() };
+  if (lead.outreachVariant) entry.variant = lead.outreachVariant; // R29 A/B attribution
+  history.push(entry);
   return db.updateLead(lead.id, {
     status: 'Outreach Sent',
     channelUsed: 'Email',
