@@ -19,6 +19,14 @@ services:
         sync: false        # paste in dashboard: mysql://user:pass@host:4000/dbname
       - key: GROQ_API_KEY
         sync: false        # gsk_… (console.groq.com/keys)
+      - key: GROQ_API_KEY_2
+        sync: false        # optional: 2nd Groq account — key pool rotates past rate limits
+      - key: GROQ_API_KEY_3
+        sync: false        # optional: 3rd Groq account
+      - key: GEMINI_API_KEY
+        sync: false        # optional: free chain slot (aistudio.google.com, no card)
+      - key: GH_MODELS_TOKEN
+        sync: false        # optional: GitHub PAT with models:read — free chain slot
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT

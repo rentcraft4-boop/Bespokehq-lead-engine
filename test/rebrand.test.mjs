@@ -134,6 +134,80 @@ ok('privacy: fallback never echoes the full contact name', () => {
   assert(b.includes('Hi John'), 'first name greeting missing');
   assert(!b.includes('John Smith'), 'FULL name leaked into pitch');
 });
+// ── R29.5: LLM key pool + multi-provider chain ──
+{
+  const prov = require2('./services/ai-providers.js');
+
+  ok('R29.5 pool: groq parses multi-key env; chain order = groq → gemini → ghmodels → claude → lmstudio', () => {
+    const p = prov.buildProviders({}, { GROQ_API_KEY: 'k1', GROQ_API_KEY_2: 'k2', GROQ_API_KEY_3: 'k3', GROQ_API_KEYS: ' k3, k4 ' });
+    assert.deepStrictEqual(p.groq.apiKeys, ['k1', 'k2', 'k3', 'k4'], 'key list wrong: ' + JSON.stringify(p.groq.apiKeys));
+    assert.equal(p.groq.apiKey, 'k1');
+    const one = prov.buildProviders({}, { GROQ_API_KEY: 'solo' });
+    assert.deepStrictEqual(one.groq.apiKeys, ['solo']);
+    const chain = prov.resolveChain({}, { GROQ_API_KEY: 'g', GEMINI_API_KEY: 'gm', GH_MODELS_TOKEN: 'gh', ANTHROPIC_API_KEY: 'an' });
+    assert.deepStrictEqual(chain.map((x) => x.id), ['groq', 'gemini', 'ghmodels', 'claude', 'lmstudio'], 'chain order wrong');
+    const bare = prov.resolveChain({}, {});
+    assert(bare.length === 0 || bare[0].id === 'lmstudio', 'no keys → only lmstudio/rule floor');
+  });
+
+  await okAsync('R29.5 pool: 429 cools key A → key B takes over; cooled A skipped on next call', async () => {
+    const httpd = await import('node:http');
+    const seen = [];
+    const mock = httpd.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => b += c);
+      req.on('end', () => {
+        const key = (req.headers.authorization || '').replace('Bearer ', '');
+        seen.push(key);
+        if (key === 'rotkeyA') { res.statusCode = 429; res.end(JSON.stringify({ error: 'rate limit exceeded' })); return; }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: { content: 'via-B' } }] }));
+      });
+    }).listen(0);
+    await new Promise((r) => mock.on('listening', r));
+    prov._pool.clear();
+    try {
+      const p = prov.buildProviders({}, { GROQ_BASE_URL: `http://127.0.0.1:${mock.address().port}`, GROQ_API_KEY: 'rotkeyA', GROQ_API_KEY_2: 'rotkeyB' }).groq;
+      assert.equal(await prov.callChat(p, 'sys', 'hi'), 'via-B', 'first call should fail over to B');
+      assert.equal(await prov.callChat(p, 'sys', 'hi again'), 'via-B', 'second call should go straight to B');
+      assert.deepEqual(seen, ['rotkeyA', 'rotkeyB', 'rotkeyB'], 'rotation sequence wrong: ' + JSON.stringify(seen));
+    } finally { mock.close(); prov._pool.clear(); }
+  });
+
+  await okAsync('R29.5 chain: dead groq → next chain slot (gemini) answers with x-goog key', async () => {
+    const httpd = await import('node:http');
+    let geminiKey = '', geminiModel = '';
+    const gm = httpd.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => b += c);
+      req.on('end', () => {
+        geminiKey = req.headers['x-goog-api-key'] || '';
+        geminiModel = String(req.url || '');
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'gemini-receipt' }] } }] }));
+      });
+    }).listen(0);
+    await new Promise((r) => gm.on('listening', r));
+    prov._pool.clear();
+    try {
+      const chain = prov.resolveChain({}, {
+        GROQ_BASE_URL: 'http://127.0.0.1:1', // connection refused — groq down entirely
+        GROQ_API_KEY: 'deadgroq',
+        GEMINI_API_KEY: 'gmkey', GEMINI_BASE_URL: `http://127.0.0.1:${gm.address().port}`,
+      });
+      assert.equal(chain[0].id, 'groq');
+      assert.equal(chain[1].id, 'gemini');
+      let groqThrew = null;
+      try { await prov.callChat(chain[0], 's', 'u'); } catch (e) { groqThrew = e; }
+      assert(groqThrew, 'groq against a dead port must throw (chain moves on)');
+      const out = await prov.callChat(chain[1], 'sys', 'user');
+      assert.equal(out, 'gemini-receipt');
+      assert.equal(geminiKey, 'gmkey');
+      assert(geminiModel.includes('gemini-3.6-flash:generateContent'), 'gemini URL/model wrong: ' + geminiModel);
+    } finally { gm.close(); prov._pool.clear(); }
+  });
+}
+
 ok('placeholder abort: send-time gate refuses unresolved text', () => {
   const emailer = require2('./services/emailer.js');
   assert.throws(() => emailer.resolveAndCheck('Hi {FirstName} at [Company], {mystery} token', plumber),

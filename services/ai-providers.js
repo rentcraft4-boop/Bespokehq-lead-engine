@@ -2,9 +2,13 @@
  * BeSpokeHQ Lead Engine — multi-provider AI layer.
  *
  * Providers, in `auto` priority order:
- *   1. Groq      (cloud, free tier, OpenAI-compatible, blazing fast) — needs GROQ_API_KEY
- *   2. Claude    (Anthropic Messages API)                            — needs ANTHROPIC_API_KEY
- *   3. LM Studio (local, OpenAI-compatible, no key)                  — needs the local server
+ *   1. Groq          (cloud, free tier, OpenAI-compatible, blazing fast) — needs GROQ_API_KEY
+ *      …with a KEY POOL: GROQ_API_KEY_2, GROQ_API_KEY_3… (more free accounts) rotate
+ *      automatically past rate limits (429 cools a key 60s and the next takes over).
+ *   2. Gemini        (Google AI Studio, free tier)                       — needs GEMINI_API_KEY
+ *   3. GitHub Models (free inference for any GitHub PAT with models:read) — needs GH_MODELS_TOKEN
+ *   4. Claude        (Anthropic Messages API)                            — needs ANTHROPIC_API_KEY
+ *   5. LM Studio     (local, OpenAI-compatible, no key)                  — needs the local server
  * The Rule Generator fallback in lmStudio.js remains the final floor — the engine NEVER
  * hard-fails for lack of an AI.
  *
@@ -18,12 +22,33 @@ function buildProviders(settings, env) {
   const s = settings || {};
   const keys = s.aiKeys || {};
   const models = s.aiModels || {};
+  const groqKeys = [
+    (env.GROQ_API_KEY || keys.groq || ''), env.GROQ_API_KEY_2 || '', env.GROQ_API_KEY_3 || '',
+    env.GROQ_API_KEY_4 || '', env.GROQ_API_KEY_5 || '',
+  ].concat(String(env.GROQ_API_KEYS || '').split(','))
+    .map((x) => String(x).trim()).filter(Boolean)
+    .filter((x, i, a) => a.indexOf(x) === i);
   return {
     groq: {
       id: 'groq', label: 'Groq', kind: 'openai',
       baseUrl: (env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
-      apiKey: (env.GROQ_API_KEY || keys.groq || '').trim(),
+      apiKey: groqKeys[0] || '',
+      apiKeys: groqKeys,
       model: (env.GROQ_MODEL || models.groq || 'openai/gpt-oss-120b').trim(),
+      timeout: 35000,
+    },
+    gemini: {
+      id: 'gemini', label: 'Gemini', kind: 'gemini',
+      baseUrl: (env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),
+      apiKey: (env.GEMINI_API_KEY || keys.gemini || '').trim(),
+      model: (env.GEMINI_MODEL || models.gemini || 'gemini-3.6-flash').trim(),
+      timeout: 35000,
+    },
+    ghmodels: {
+      id: 'ghmodels', label: 'GitHub Models', kind: 'openai',
+      baseUrl: (env.GH_MODELS_BASE_URL || 'https://models.github.ai/inference').replace(/\/$/, ''),
+      apiKey: (env.GH_MODELS_TOKEN || env.GITHUB_MODELS_TOKEN || keys.ghmodels || '').trim(),
+      model: (env.GH_MODELS_MODEL || models.ghmodels || 'openai/gpt-4o-mini').trim(),
       timeout: 35000,
     },
     claude: {
@@ -51,14 +76,74 @@ function resolveChain(settings, env) {
   const mode = (env.AI_PROVIDER || s.aiProvider || 'auto').toLowerCase();
   const usable = (p) => p.id === 'lmstudio' || Boolean(p.apiKey); // local needs no key
   if (mode === 'groq') return [all.groq].filter(usable);
+  if (mode === 'gemini') return [all.gemini].filter(usable);
+  if (mode === 'ghmodels') return [all.ghmodels].filter(usable);
   if (mode === 'claude') return [all.claude].filter(usable);
   if (mode === 'lmstudio') return [all.lmstudio];
-  if (mode === 'auto') return [all.groq, all.claude, all.lmstudio].filter(usable);
-  return [all.groq, all.claude, all.lmstudio].filter(usable);
+  if (mode === 'auto') return [all.groq, all.gemini, all.ghmodels, all.claude, all.lmstudio].filter(usable);
+  return [all.groq, all.gemini, all.ghmodels, all.claude, all.lmstudio].filter(usable);
+}
+
+/** ── R29.5 key pool: cooldowns live at module scope — they survive the per-call
+   provider rebuilds. 429 → 60s cool, 401/403 (bad key) → 10 min, 5xx → 30s. ── */
+const KEY_COOLDOWNS = new Map();
+function coolKey(key, status) {
+  if (!key) return;
+  const ms = status === 429 ? 60000 : (status === 401 || status === 403) ? 600000 : 30000;
+  KEY_COOLDOWNS.set(key, Date.now() + ms);
+}
+function isCooling(key) {
+  const until = KEY_COOLDOWNS.get(key);
+  if (!until) return false;
+  if (Date.now() > until) { KEY_COOLDOWNS.delete(key); return false; }
+  return true;
+}
+
+/** Gemini 404 self-heal: list live models, pick a flash chat model, memoize. */
+async function autoFixGeminiModel(p) {
+  if (p.__modelFixed) return p.model;
+  try {
+    const res = await axios.get(`${p.baseUrl}/v1beta/models`, { timeout: 10000, headers: { 'x-goog-api-key': p.apiKey } });
+    const ids = (res.data?.models || []).map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((id) => /flash/i.test(id) && !/image|embed|tts|veo|thinking|native-audio|live/i.test(id));
+    if (!ids.length) return null;
+    const pick = ids.includes(p.model) ? p.model : (ids.find((i) => i === 'gemini-3.6-flash') || ids[0]);
+    if (!pick || pick === p.model) return null;
+    console.log(`[ai] ${p.label} model "${p.model}" unavailable (404) — auto-switched to "${pick}". Set GEMINI_MODEL to pin.`);
+    p.model = pick;
+    p.__modelFixed = true;
+    return pick;
+  } catch (e) {
+    return null;
+  }
 }
 
 /** One chat call against any provider. Returns the assistant text. */
 async function callChat(p, system, user) {
+  if (p.kind === 'gemini') {
+    const body = {
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { temperature: 0.65, maxOutputTokens: 1600 },
+    };
+    const headers = { 'content-type': 'application/json', 'x-goog-api-key': p.apiKey };
+    const url = (model) => `${p.baseUrl}/v1beta/models/${model}:generateContent`;
+    try {
+      const res = await axios.post(url(p.model), body, { timeout: p.timeout, headers });
+      const parts = res.data?.candidates?.[0]?.content?.parts || [];
+      return parts.map((x) => (x && x.text) || '').join('\n').trim();
+    } catch (err) {
+      if (err.response && err.response.status === 404) {
+        const fixed = await autoFixGeminiModel(p);
+        if (fixed) {
+          const res = await axios.post(url(fixed), body, { timeout: p.timeout, headers });
+          const parts = res.data?.candidates?.[0]?.content?.parts || [];
+          return parts.map((x) => (x && x.text) || '').join('\n').trim();
+        }
+      }
+      throw err;
+    }
+  }
   if (p.kind === 'anthropic') {
     const res = await axios.post(`${p.baseUrl}/v1/messages`, {
       model: p.model,
@@ -73,35 +158,49 @@ async function callChat(p, system, user) {
     const content = Array.isArray(res.data?.content) ? res.data.content : [];
     return content.map((c) => (c && c.type === 'text' ? c.text : '')).join('\n').trim();
   }
-  // OpenAI-compatible (Groq, LM Studio)
-  const headers = { 'content-type': 'application/json' };
-  if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
-  const body = {
-    model: p.model || 'local-model',
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-    temperature: 0.65,
-    max_tokens: 1600,
-  };
-  let res;
-  try {
-    res = await axios.post(`${p.baseUrl}/chat/completions`, body, { timeout: p.timeout, headers });
-  } catch (err) {
-    // Model retired/unavailable (404): Groq deprecates models per tier. Self-heal —
-    // ask the API for its live model list, pick the best available, retry once.
-    if (err.response && err.response.status === 404 && p.apiKey) {
-      const fixed = await autoFixModel(p);
-      if (fixed) {
-        body.model = fixed;
-        const retry = await axios.post(`${p.baseUrl}/chat/completions`, body, { timeout: p.timeout, headers });
-        return retry.data?.choices?.[0]?.message?.content || '';
+  // OpenAI-compatible (Groq pool, LM Studio, GitHub Models)
+  const pool = (Array.isArray(p.apiKeys) && p.apiKeys.length ? p.apiKeys : (p.apiKey ? [p.apiKey] : ['']))
+    .filter((k, i, a) => k && a.indexOf(k) === i);
+  let lastErr = null;
+  for (const key of pool) {
+    if (isCooling(key)) continue;
+    const headers = { 'content-type': 'application/json' };
+    if (key) headers.authorization = `Bearer ${key}`;
+    const body = {
+      model: p.model || 'local-model',
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      temperature: 0.65,
+      max_tokens: 1600,
+    };
+    let res;
+    try {
+      res = await axios.post(`${p.baseUrl}/chat/completions`, body, { timeout: p.timeout, headers });
+      return res.data?.choices?.[0]?.message?.content || '';
+    } catch (err) {
+      lastErr = err;
+      const st = err.response && err.response.status;
+      // Model retired/unavailable (404): self-heal with THIS key, retry once on it.
+      if (st === 404 && key) {
+        const fixed = await autoFixModel({ ...p, apiKey: key });
+        if (fixed) {
+          body.model = fixed;
+          const retry = await axios.post(`${p.baseUrl}/chat/completions`, body, { timeout: p.timeout, headers });
+          return retry.data?.choices?.[0]?.message?.content || '';
+        }
+        throw err; // 404 and nothing fixable — key rotation won't help a dead model
       }
+      // Rate limit / bad key / server trouble: cool THIS key, let the next take over.
+      if (st === 429 || st === 401 || st === 403 || (typeof st === 'number' && st >= 500)) {
+        coolKey(key, st);
+        continue;
+      }
+      throw err; // other 4xx / network: rotating keys won't help
     }
-    throw err;
   }
-  return res.data?.choices?.[0]?.message?.content || '';
+  throw lastErr || new Error(`all ${p.label || p.id} keys are cooling down — try again shortly`);
 }
 
 /* Preference order for auto-picking a live model (cloud providers). */
@@ -135,6 +234,11 @@ async function checkProvider(p) {
   const base = { id: p.id, label: p.label, model: p.model, configured: p.id === 'lmstudio' || Boolean(p.apiKey) };
   if (!base.configured) return { ...base, connected: false };
   try {
+    if (p.kind === 'gemini') {
+      const res = await axios.get(`${p.baseUrl}/v1beta/models`, { timeout: 5000, headers: { 'x-goog-api-key': p.apiKey } });
+      const ids = (res.data?.models || []).map((m) => String(m.name || '').replace(/^models\//, ''));
+      return { ...base, connected: true, models: ids.length ? ids : [p.model] };
+    }
     if (p.kind === 'anthropic') {
       const res = await axios.get(`${p.baseUrl}/v1/models?limit=50`, {
         timeout: 5000, headers: { 'x-api-key': p.apiKey, 'anthropic-version': '2023-06-01' },
@@ -175,6 +279,8 @@ async function listModels(settings, env) {
   const check = await checkProvider(head);
   const fallbacks = {
     groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    gemini: ['gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+    ghmodels: ['openai/gpt-4o-mini', 'openai/gpt-4.1-mini', 'meta/Llama-3.3-70B-Instruct'],
     claude: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-3-5-haiku-latest'],
     lmstudio: [],
   };
@@ -182,3 +288,4 @@ async function listModels(settings, env) {
 }
 
 module.exports = { buildProviders, resolveChain, callChat, checkProvider, statusAll, listModels };
+module.exports._pool = { KEY_COOLDOWNS, coolKey, isCooling, clear: () => KEY_COOLDOWNS.clear() };
