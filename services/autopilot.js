@@ -180,46 +180,51 @@ class AutopilotService {
       const autoEmailEnabled = settings.autopilotAutoEmail !== false;
       this.currentAction = `Auditing ${freshCandidates.length} sites (Filter: ${contactFilter})...`;
 
-      for (const item of freshCandidates.slice(0, 5)) {
-        try {
-          const lead = await discovery.processSingleUrl(item.url, {
-            companyName: item.title,
-            niche: target.niche,
-            location: target.location,
-            notes: item.snippet
-          }, contactFilter);
-
-          if (!lead) {
-            continue;
-          }
-
-          this.stats.autoAuditedCount++;
-
-          // Extract hostname and record to persistent deduplication history
+      // R29.6: audits run 3-at-a-time (was strictly sequential — the #1 reason a cycle
+      // took minutes). Sends still go out one at a time inside each worker, and the
+      // daily-cap check runs fresh before EVERY send.
+      const AUDIT_POOL = Math.max(1, parseInt(process.env.AUDIT_CONCURRENCY || '', 10) || 3);
+      const queue = freshCandidates.slice(0, 5);
+      const sendBlocked = () => dailySentCount(db.getLeads()) >= sendCap();
+      async function worker() {
+        for (;;) {
+          const item = queue.shift();
+          if (!item) return;
           try {
-            const host = new URL(lead.website).hostname.replace(/^www\./, '');
-            saveContactedDomain(host);
-          } catch (e) {}
+            const lead = await discovery.processSingleUrl(item.url, {
+              companyName: item.title,
+              niche: target.niche,
+              location: target.location,
+              notes: item.snippet
+            }, contactFilter);
 
-          // 5. Automated Outreach if score meets threshold and autoEmail is enabled
-          if (dailySentCount(db.getLeads()) >= sendCap()) {
-            this.currentAction = 'Daily send cap reached — leads queue for tomorrow (AUTO_SEND_DAILY_CAP)';
-            console.log(`⚡ [Autopilot] Daily send cap (${sendCap()}) reached — auto-email paused until tomorrow`);
-          }
-          if (lead.leadScore >= minScore) {
-            if (lead.email && autoEmailEnabled && lead.status !== 'Unreachable' && dailySentCount(db.getLeads()) < sendCap()) {
-              this.currentAction = `Auto-dispatching pitch to ${lead.companyName} (${lead.email})...`;
-              console.log(`⚡ [Autopilot] Auto-emailing ${lead.companyName} (${lead.email}) [Score: ${lead.leadScore}]`);
+            if (!lead) continue;
+            this.stats.autoAuditedCount++;
 
-              await emailer.sendOutreachEmail(lead.id, undefined, undefined, { auto: true });
-              this.stats.autoOutreachedCount++;
-            } else if (lead.phone) {
-              console.log(`⚡ [Autopilot] Saved phone-ready lead: ${lead.companyName} (${lead.phone})`);
+            try {
+              const host = new URL(lead.website).hostname.replace(/^www\./, '');
+              saveContactedDomain(host);
+            } catch (e) {}
+
+            if (lead.leadScore >= minScore) {
+              if (lead.email && autoEmailEnabled && lead.status !== 'Unreachable' && !sendBlocked()) {
+                this.currentAction = `Auto-dispatching pitch to ${lead.companyName} (${lead.email})...`;
+                console.log(`⚡ [Autopilot] Auto-emailing ${lead.companyName} (${lead.email}) [Score: ${lead.leadScore}]`);
+                await emailer.sendOutreachEmail(lead.id, undefined, undefined, { auto: true });
+                this.stats.autoOutreachedCount++;
+              } else if (lead.phone) {
+                console.log(`⚡ [Autopilot] Saved phone-ready lead: ${lead.companyName} (${lead.phone})`);
+              }
             }
+          } catch (err) {
+            console.warn(`[Autopilot] Error processing ${item.url}:`, err.message);
           }
-        } catch (err) {
-          console.warn(`[Autopilot] Error processing ${item.url}:`, err.message);
         }
+      }
+      await Promise.all(Array.from({ length: Math.min(AUDIT_POOL, queue.length) }, () => worker.call(this)));
+      if (sendBlocked()) {
+        this.currentAction = 'Daily send cap reached — leads queue for tomorrow (AUTO_SEND_DAILY_CAP)';
+        console.log(`⚡ [Autopilot] Daily send cap (${sendCap()}) reached — auto-email paused until tomorrow`);
       }
 
       // Also process any pending un-contacted leads in the sheet

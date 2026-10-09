@@ -11,6 +11,14 @@ const emailer = require('./services/emailer');
 const autopilot = require('./services/autopilot');
 const bridge = require('./services/bridge');
 
+// R29.6 speed: reuse HTTPS connections instead of a fresh TLS handshake per call
+const http = require('http'), https = require('https');
+http.defaultAgent = new http.Agent({ keepAlive: true });
+https.defaultAgent = new https.Agent({ keepAlive: true });
+const axiosBoot = require('axios');
+axiosBoot.defaults.httpAgent = http.defaultAgent;
+axiosBoot.defaults.httpsAgent = https.defaultAgent;
+
 const app = express();
 const PORT = process.env.PORT || 5050;
 // BeSpokeHQ: bind loopback by default for local use. On Render (cloud) the auth gate

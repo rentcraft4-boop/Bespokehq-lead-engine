@@ -391,6 +391,13 @@ try {
       ['HVAC heating and air conditioning equipment', 'https://trane.com/residential'],
       ['Casey\'s Landscaping directory listing', 'https://cmac.ws/caseys'],
       ['1.7', 'https://libretexts.org/1.7'],
+      ['The 23 Chiropractors in Kuala Lumpur [2026 ]', 'https://blog.example/chiros'],
+      ['15 Plumbers in Singapore [2026]', 'https://blog.example/sg'],
+      ['Man Electrician Talking Phone Call On Stock F', 'https://stockphoto.example/x'],
+      ['Axis Real Estate Investment Trust', 'https://axisreit.example'],
+      ['This is a TEST', 'https://test.example'],
+      ['VCS GRATIS', 'https://portal.example/vcs'],
+      ['14 Houses for Sale in Seksyen 33, Shah Alam', 'https://props.example/my'],
     ];
     for (const [name, url] of JUNK) {
       const r = gate.classifyCandidate({ name, url, market: 'US' });

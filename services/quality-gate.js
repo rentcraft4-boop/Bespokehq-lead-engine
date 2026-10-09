@@ -94,6 +94,13 @@ const ALLOWED_COMPOUND = ['.co.uk', '.org.uk', '.com.au', '.net.au', '.org.au', 
 
 /* ── 2. Name-shape rules (evidence-derived) ── */
 const JUNK_NAME_RULES = [
+  { re: /\b\d+\+?\s+(plumbers|chiropractors|dentists|electricians|roofers|hvac|lawyers|attorneys|therapists|salons|clinics|movers|contractors|mechanics|builders|agents)\b/i, why: 'listicle count headline ("N plumbers in…")' },
+  { re: /\[\s*20\d{2}\s*\]/, why: 'bracketed year — article headline' },
+  { re: /\bstock (photo|image|footage|f)|royalty[- ]free|shutterstock|gettyimages/i, why: 'stock-photo page' },
+  { re: /\b(investment trust|reit|holdings plc|index fund)\b/i, why: 'financial instrument, not a local business' },
+  { re: /\b(kuala lumpur|jakarta|mumbai|delhi|bangalore|karachi|lahore|manila|hong kong|bangkok|shah alam|ho chi minh)\b/i, why: 'outside US/UK/CA/AU markets' },
+  { re: /\bthis is a test\b|^test lead$|^test\s*\d*$/i, why: 'test row, not a business' },
+  { re: /\bgratis\b/i, why: 'non-English portal wording' },
   { re: /\bnear me\b/i, why: 'SEO doorway page ("near me")' },
   { re: /local time/i, why: 'time-zone info page' },
   { re: /\bprices?\b|\bcost\b/i, why: 'price/article page' },

@@ -124,7 +124,7 @@ async function callChat(p, system, user) {
     const body = {
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: { temperature: 0.65, maxOutputTokens: 1600 },
+      generationConfig: { temperature: 0.65, maxOutputTokens: 1000 },
     };
     const headers = { 'content-type': 'application/json', 'x-goog-api-key': p.apiKey };
     const url = (model) => `${p.baseUrl}/v1beta/models/${model}:generateContent`;
@@ -147,7 +147,7 @@ async function callChat(p, system, user) {
   if (p.kind === 'anthropic') {
     const res = await axios.post(`${p.baseUrl}/v1/messages`, {
       model: p.model,
-      max_tokens: 1600,
+      max_tokens: 1000,
       temperature: 0.65,
       system,
       messages: [{ role: 'user', content: user }],
@@ -173,7 +173,7 @@ async function callChat(p, system, user) {
         { role: 'user', content: user },
       ],
       temperature: 0.65,
-      max_tokens: 1600,
+      max_tokens: 1000,
     };
     let res;
     try {
