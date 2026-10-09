@@ -220,8 +220,11 @@ async function canEmail(lead, db, opts = {}) {
   } else {
     return { ok: false, reason: 'no email address on lead' };
   }
-  if (Array.isArray(lead.pitchHistory) && lead.pitchHistory.length > 0) {
-    return { ok: false, reason: 'already emailed (pitchHistory has ' + lead.pitchHistory.length + ' entr' + (lead.pitchHistory.length === 1 ? 'y' : 'ies') + ')' };
+  // R28.5: exactly ONE follow-up is legitimate (markSent schedules +3d). What the
+  // ledger forbids is a second COLD pitch — MLB got two. One pitch + one follow-up = cap.
+  const touches = Array.isArray(lead.pitchHistory) ? lead.pitchHistory.length : 0;
+  if (touches >= 2) {
+    return { ok: false, reason: `already emailed ${touches} times — one pitch + one follow-up is the hard cap` };
   }
   const domain = hostnameOf(lead.website || '');
   if (opts.auto && domain && typeof db.isDomainStopped === 'function') {

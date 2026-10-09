@@ -382,8 +382,10 @@ try {
     const q = await gate.canEmail({ ...base, status: 'Unreachable' }, fakeDb);
     assert(q.ok === false && /Unreachable/.test(q.reason), 'quarantined emailable!');
 
-    const hist = await gate.canEmail({ ...base, pitchHistory: [{ plan: 'plan1', channel: 'email', at: 'x' }] }, fakeDb, { auto: true });
-    assert(hist.ok === false && /already emailed/.test(hist.reason), 'second email to same lead allowed — that is the MLB bug');
+    const followup = await gate.canEmail({ ...base, pitchHistory: [{ plan: 'plan1', channel: 'email', at: 'x' }] }, fakeDb, { auto: true });
+    assert(followup.ok === true, 'the ONE scheduled follow-up must be allowed (R28.5): ' + followup.reason);
+    const twice = await gate.canEmail({ ...base, pitchHistory: [{ plan: 'plan1', channel: 'email', at: 'x' }, { plan: 'plan1', channel: 'email', at: 'y' }] }, fakeDb, { auto: true });
+    assert(twice.ok === false && /hard cap/.test(twice.reason), 'a second cold pitch allowed — that is the MLB bug: ' + twice.reason);
 
     const nomx = await gate.canEmail({ ...base, email: 'info@treesandshrubsonline.orgmake' }, fakeDb, { auto: true });
     assert(nomx.ok === false && /mail server lookup failed/.test(nomx.reason), 'malformed-domain send allowed');
