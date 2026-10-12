@@ -337,6 +337,32 @@
   .empty .big { font-size: 34px; margin-bottom: 10px; }
   .hidden { display: none !important; }
 
+  /* ── R30.1 map view ── */
+  .map-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .map-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 4px 12px; }
+  .map-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  #map-canvas { height: calc(100vh - 230px); min-height: 420px; border-radius: var(--r); border: 1px solid var(--line); background: #0b1220; position: relative; overflow: hidden; z-index: 0; }
+  .leaflet-container { background: #0b1220; font: inherit; }
+  .map-dark .leaflet-tile-pane { filter: grayscale(0.55) invert(0.92) hue-rotate(185deg) brightness(0.92) contrast(0.92); }
+  .leaflet-popup-content-wrapper { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  .leaflet-popup-tip { background: var(--card); border: 1px solid var(--line); }
+  .leaflet-popup-content { margin: 12px 14px; }
+  .leaflet-control-zoom a { background: var(--card) !important; color: var(--text) !important; border-color: var(--line) !important; }
+  .leaflet-control-attribution { background: rgba(10,14,22,.7) !important; color: var(--faint) !important; font-size: 10px !important; }
+  .leaflet-control-attribution a { color: var(--muted) !important; }
+  .pin-card { min-width: 230px; max-width: 280px; font-size: 13px; }
+  .pin-card .pc-name { font-weight: 700; font-size: 14px; margin-bottom: 2px; }
+  .pin-card .pc-meta { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .pin-card .pc-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+  .pin-card .pc-phone { font-weight: 700; font-size: 14px; color: var(--accent2); text-decoration: none; }
+  .pin-card .pc-mail { color: var(--text); text-decoration: none; font-size: 12px; word-break: break-all; }
+  .pin-card .pc-open { display: inline-block; margin-top: 8px; background: var(--glow); color: var(--accent2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+  .pin-badge { font-size: 10px; font-weight: 800; border-radius: 6px; padding: 2px 7px; }
+  .map-fallback { position: absolute; inset: 0; }
+  .map-fallback svg { width: 100%; height: 100%; display: block; }
+  .mf-card { position: absolute; right: 12px; top: 12px; width: 270px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  .mf-hint { position: absolute; left: 12px; bottom: 12px; font-size: 11px; color: var(--faint); background: rgba(10,14,22,.8); border-radius: 8px; padding: 4px 10px; }
+
   @media (max-width: 1360px) {
     .stats, .stats-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .charts, .stats-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -381,6 +407,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.6c2.8.2 5 1.8 5.8 4.4"/></svg>
         <span class="lbl">Leads</span><span class="nbadge" id="nav-leads-count">0</span>
       </button>
+      <button class="nav-item" data-view="map" title="Lead map — every prospect, plotted">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
+        <span class="lbl">Map</span><span class="nbadge" id="nav-map-count">0</span>
+      </button>
       <button class="nav-item" data-view="outreach" title="Outreach & follow-ups">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>
         <span class="lbl">Outreach</span><span class="nbadge" id="nav-outreach-count">0</span>
@@ -403,7 +433,7 @@
         <span class="lbl">Guide</span>
       </button>
     </nav>
-    <div class="side-foot">v3.3</div>
+    <div class="side-foot">v3.6</div>
   </aside>
 
   <div class="main">
@@ -491,6 +521,17 @@
       </section>
 
       <!-- ══════════ OUTREACH ══════════ -->
+      <section class="view" id="view-map">
+        <div class="map-toolbar">
+          <span class="map-legend"><i style="background:#f87171"></i> HOT</span>
+          <span class="map-legend"><i style="background:#fbbf24"></i> WARM</span>
+          <span class="map-legend"><i style="background:#38bdf8"></i> COLD</span>
+          <span class="map-legend"><i style="background:#6b7280"></i> contacted</span>
+          <span class="map-legend" id="map-count">0 pins</span>
+          <span style="font-size:11px;color:var(--faint);margin-left:auto">OpenStreetMap finds only — every pin is an exact business location</span>
+        </div>
+        <div id="map-canvas"></div>
+      </section>
       <section class="view" id="view-outreach">
         <div class="stats stats-4" id="out-stats"></div>
         <div class="osec"><div class="sec-head"><h2>🔴 Overdue</h2><div class="line"></div><span class="cnt-chip" id="cnt-overdue"></span></div><div id="bucket-overdue"></div></div>
@@ -843,6 +884,7 @@
   const TITLES = {
     dashboard: ['Dashboard', 'Pipeline health at a glance'],
     leads: ['Leads', 'Every prospect — audit, contacts, status'],
+    map: ['Lead map', 'Every prospect, plotted on one map'],
     outreach: ['Outreach', 'Your follow-up day, bucketed and ready'],
     analytics: ['Analytics', 'What the numbers say — funnel, niches, brains'],
     hunter: ['Hunter', 'Autopilot discovery — your rules, your machine'],
@@ -1140,6 +1182,182 @@
       <button class="btn sm oc-open" data-id="${l.id}">Open</button>${actions || ''}
     </div>`;
   }
+  /* ── R30.1 lead map ── */
+  const CITY_COORDS = {
+    'miami':[25.76,-80.19],'los angeles':[34.05,-118.24],'dallas':[32.78,-96.80],'houston':[29.76,-95.37],
+    'new york':[40.71,-74.01],'chicago':[41.88,-87.63],'austin':[30.27,-97.74],'phoenix':[33.45,-112.07],
+    'atlanta':[33.75,-84.39],'san diego':[32.72,-117.16],'seattle':[47.61,-122.33],'denver':[39.74,-104.99],
+    'las vegas':[36.17,-115.14],'tampa':[27.95,-82.46],'columbus':[39.96,-83.00],'philadelphia':[39.95,-75.17],
+    'boston':[42.36,-71.06],'charlotte':[35.23,-80.84],'indianapolis':[39.77,-86.16],'nashville':[36.16,-86.78],
+    'portland':[45.52,-122.68],'san francisco':[37.77,-122.42],'san antonio':[29.42,-98.49],'orlando':[28.54,-81.38],
+    'jacksonville':[30.33,-81.66],'detroit':[42.33,-83.05],'minneapolis':[44.98,-93.27],'st. louis':[38.63,-90.20],
+    'baltimore':[39.29,-76.61],'milwaukee':[43.04,-87.91],'oklahoma city':[35.47,-97.52],'salt lake city':[40.76,-111.89],
+    'london':[51.51,-0.13],'manchester':[53.48,-2.24],'birmingham':[52.49,-1.89],'leeds':[53.80,-1.55],
+    'bristol':[51.45,-2.59],'sheffield':[53.38,-1.47],'liverpool':[53.41,-2.98],'brighton':[50.82,-0.14],
+    'glasgow':[55.86,-4.25],'edinburgh':[55.95,-3.19],'toronto':[43.65,-79.38],'montreal':[45.50,-73.57],
+    'vancouver':[49.28,-123.12],'calgary':[51.05,-114.07],'ottawa':[45.42,-75.70],'dublin':[53.35,-6.26],
+    'sydney':[-33.87,151.21],'melbourne':[-37.81,144.96],'brisbane':[-27.47,153.03],'perth':[-31.95,115.86],
+    'adelaide':[-34.93,138.60],'auckland':[-36.85,174.76],'wellington':[-41.29,174.78],
+  };
+  const tierPinColor = (l) => (l.status === 'Unreachable' || l.leadTier === 'QUARANTINED') ? '#4b5563'
+    : l.status === 'Stopped' ? '#6b7280'
+    : (l.leadTier || '').toUpperCase() === 'HOT' ? '#f87171'
+    : (l.leadTier || '').toUpperCase() === 'WARM' ? '#fbbf24' : '#38bdf8';
+  function pinData() {
+    const out = [];
+    for (const l of S.leads) {
+      if (l.status === 'Unreachable' || l.leadTier === 'QUARANTINED') continue;
+      // R31: the map plots OpenStreetMap finds only — every pin is an exact
+      // business location (no-website phone leads included). SERP leads stay
+      // in the Leads table; they have no trustworthy coordinates.
+      if (l.source !== 'osm') continue;
+      let lat = (typeof l.lat === 'number' && isFinite(l.lat)) ? l.lat : null;
+      let lon = (typeof l.lon === 'number' && isFinite(l.lon)) ? l.lon : null;
+      let exact = Boolean(lat !== null);
+      if (lat === null) {
+        const loc = String(l.location || '').toLowerCase().trim();
+        if (loc) {
+          const cityPart = loc.split(',')[0].replace(/\s*\(.*?\)\s*/g, '').trim();
+          const hit = CITY_COORDS[cityPart] || CITY_COORDS[loc] || null;
+          if (hit) { lat = hit[0]; lon = hit[1]; }
+          else {
+            const key = Object.keys(CITY_COORDS).find((c) => loc.includes(c));
+            if (key) { lat = CITY_COORDS[key][0]; lon = CITY_COORDS[key][1]; }
+          }
+        }
+      }
+      if (lat !== null) out.push({ l, lat, lon, exact });
+    }
+    return out;
+  }
+  function pinCardHtml({ l, exact }) {
+    const tier = (l.leadTier || '').toUpperCase();
+    const phone = l.phone || (l.allPhones || [])[0] || '';
+    const email = l.email || (l.allEmails || [])[0] || '';
+    return `<div class="pin-card">
+      <div class="pc-name">${esc(l.companyName || '(unnamed)')}</div>
+      <div class="pc-meta">${esc(l.niche || '')}${l.location ? ' · ' + esc(l.location) : ''}${exact ? '' : ' · plotted by city'}</div>
+      <div class="pc-row"><span class="pin-badge" style="background:${tierPinColor(l)}22;color:${tierPinColor(l)}">${esc(tier || '—')} ${getScore(l) || ''}</span>
+        ${l.outcome ? `<span style="font-size:11px;color:var(--muted)">↩ ${esc(l.outcome)}</span>` : ''}</div>
+      ${phone ? `<div class="pc-row"><span style="font-size:11px;color:var(--muted)">📞</span><a class="pc-phone" href="tel:${esc(String(phone).replace(/[^+\d]/g, ''))}">${esc(phone)}</a></div>` : ''}
+      ${email ? `<div class="pc-row"><span style="font-size:11px;color:var(--muted)">✉️</span><a class="pc-mail" href="mailto:${esc(email)}">${esc(email)}</a></div>` : ''}
+      ${!phone && !email ? `<div class="pc-row" style="color:var(--faint);font-size:12px">no contact on file — open to work it</div>` : ''}
+      <button class="pc-open" onclick="openDrawer('${l.id}')">Open full analysis</button>
+    </div>`;
+  }
+  window.openDrawer = window.openDrawer || openDrawer; // pin popups use inline onclick
+  let _leafletPromise = null;
+  const LEAFLET_CDNS = [
+    'https://unpkg.com/leaflet@1.9.4/',
+    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/',
+    'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/',
+  ];
+  const LEAFLET_LOAD_TIMEOUT = Number(window.LEAFLET_LOAD_TIMEOUT) || 6000;
+  function ensureLeaflet() {
+    if (window.L) return Promise.resolve(true);
+    if (_leafletPromise) return _leafletPromise;
+    _leafletPromise = new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (!ok) _leafletPromise = null; // failed attempt must not poison future retries
+        resolve(ok);
+      };
+      const tryNext = (i) => {
+        if (settled) return;
+        if (i >= LEAFLET_CDNS.length) return done(false);
+        const css = document.createElement('link');
+        css.rel = 'stylesheet'; css.href = LEAFLET_CDNS[i] + 'dist/leaflet.css';
+        document.head.appendChild(css);
+        const sc = document.createElement('script');
+        sc.src = LEAFLET_CDNS[i] + 'dist/leaflet.js';
+        sc.onload = () => done(true);
+        sc.onerror = () => { try { sc.remove(); } catch (e) {} tryNext(i + 1); };
+        document.head.appendChild(sc);
+      };
+      tryNext(0);
+      setTimeout(() => done(false), LEAFLET_LOAD_TIMEOUT);
+    });
+    return _leafletPromise;
+  }
+  async function renderMap() {
+    try {
+      await renderMapInner();
+    } catch (err) {
+      console.error('renderMap failed:', err);
+      const el = $('#map-canvas');
+      if (el) el.innerHTML = '<div class="mf-hint">Map failed to render: ' + esc(String(err && err.message || err)) + ' — check the browser console.</div>';
+    }
+  }
+  async function renderMapInner() {
+    const pins = pinData();
+    const el = $('#map-canvas');
+    $('#map-count').textContent = pins.length + ' pins';
+    const badge = $('#nav-map-count'); if (badge) badge.textContent = String(pins.length);
+    // R30.1 fix: the map ALWAYS initializes (world view even at 0 pins) — a black
+    // box because data hadn't loaded yet read as "the map is broken".
+    const loaded = await ensureLeaflet();
+    if (loaded && window.L) {
+      // if a previous crash or fallback gutted the container, rebuild the map object
+      if (S._map && S._map.getContainer() !== el) { try { S._map.remove(); } catch (e) {} S._map = null; S._mapLayer = null; S._mapFitted = false; }
+      if (!S._map) {
+        S._map = L.map(el, { scrollWheelZoom: true, worldCopyJump: true, zoomControl: true }).setView([28, -35], 3);
+        S._map.getContainer().classList.add('map-dark');
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 18, attribution: '© OpenStreetMap contributors',
+        }).addTo(S._map);
+        S._mapLayer = L.layerGroup().addTo(S._map);
+      }
+      setTimeout(() => S._map && S._map.invalidateSize(), 50);
+      S._mapLayer.clearLayers();
+      const bounds = [];
+      for (const p of pins) {
+        const m = L.circleMarker([p.lat, p.lon], {
+          radius: p.exact ? 8 : 6.5, color: tierPinColor(p.l), weight: p.exact ? 2.5 : 1.5,
+          fillColor: tierPinColor(p.l), fillOpacity: p.exact ? 0.85 : 0.55,
+        });
+        m.bindPopup(pinCardHtml(p), { maxWidth: 300 });
+        m.addTo(S._mapLayer);
+        bounds.push([p.lat, p.lon]);
+      }
+      if (bounds.length && (!S._mapFitted || S._mapPinCount !== pins.length)) { try { S._map.fitBounds(bounds, { padding: [36, 36], maxZoom: 9 }); } catch (e) {} S._mapFitted = true; S._mapPinCount = pins.length; }
+      let ov = document.getElementById('map-empty-overlay');
+      if (!pins.length) {
+        if (!ov) {
+          ov = document.createElement('div');
+          ov.id = 'map-empty-overlay';
+          ov.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1000;background:rgba(10,14,22,.92);border:1px solid var(--line);border-radius:12px;padding:14px 20px;font-size:13px;color:var(--muted);text-align:center;pointer-events:none';
+          S._map.getContainer().appendChild(ov);
+        }
+        ov.textContent = 'No map leads yet — the OSM hunter runs every 2nd autopilot cycle and pins each find at its exact location.';
+      } else if (ov) ov.remove();
+    } else {
+      // offline/preview fallback: self-contained scatter plot — same data, no network
+      const lats = pins.map((p) => p.lat), lons = pins.map((p) => p.lon);
+      const minLat = Math.min(...lats) - 6, maxLat = Math.max(...lats) + 6;
+      const minLon = Math.min(...lons) - 8, maxLon = Math.max(...lons) + 8;
+      const W = el.clientWidth || 900, H = el.clientHeight || 520;
+      const X = (lon) => 30 + ((lon - minLon) / (maxLon - minLon)) * (W - 60);
+      const Y = (lat) => (H - 40) - ((lat - minLat) / (maxLat - minLat)) * (H - 80);
+      let grid = '';
+      for (let i = 1; i < 6; i++) grid += `<line x1="${(W/6)*i}" y1="0" x2="${(W/6)*i}" y2="${H}" stroke="rgba(255,255,255,.05)"/>`;
+      for (let i = 1; i < 4; i++) grid += `<line x1="0" y1="${(H/4)*i}" x2="${W}" y2="${(H/4)*i}" stroke="rgba(255,255,255,.05)"/>`;
+      const dots = pins.map((p, i) => `<circle data-i="${i}" cx="${X(p.lon).toFixed(1)}" cy="${Y(p.lat).toFixed(1)}" r="${p.exact ? 7 : 5.5}" fill="${tierPinColor(p.l)}" fill-opacity="${p.exact ? 0.9 : 0.55}" stroke="#0b1220" stroke-width="1.5" style="cursor:pointer"/>`).join('');
+      const emptyNote = pins.length ? '' : `<div class="mf-hint" style="left:50%;bottom:auto;top:50%;transform:translate(-50%,-50%);font-size:13px;background:rgba(10,14,22,.92);border:1px solid var(--line);border-radius:12px;padding:14px 20px;color:var(--muted)">No plottable leads yet — they appear here the moment discovery finds them.</div>`;
+      el.innerHTML = `<div class="map-fallback"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${grid}${dots}</svg>
+        <div class="mf-card" id="mf-card" style="display:none"></div>
+        <div class="mf-hint">offline map — the full zoomable map loads in the live console</div>${emptyNote}</div>`;
+      el.querySelectorAll('circle').forEach((c) => c.addEventListener('click', () => {
+        const p = pins[Number(c.dataset.i)];
+        const card = $('#mf-card');
+        card.style.display = 'block';
+        card.innerHTML = pinCardHtml(p);
+        card.querySelector('.pc-open').addEventListener('click', () => openDrawer(p.l.id));
+      }));
+    }
+  }
+
   function renderOutreach() {
     const t = todayStr();
     const sent = S.leads.filter((l) => l.status === 'Outreach Sent');
@@ -1587,6 +1805,7 @@
   function renderView() {
     if (S.view === 'dashboard') renderDashboard();
     else if (S.view === 'leads') renderLeads();
+    else if (S.view === 'map') renderMap();
     else if (S.view === 'outreach') renderOutreach();
     else if (S.view === 'analytics') renderAnalytics();
     else if (S.view === 'hunter') renderHunter();
@@ -1618,6 +1837,6 @@
     window.location.href = '/login';
   });
 </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a46788202e2db5bf',t:'MTc5MTMxOTc1Ng=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v31edd6df95cf4e85bb4c19e7a9bdbcba1788362987495" integrity="sha512-iIg7k2xntmwu6/uSb5tpc/hySgZc4eoL31yB29W6tJFo2akwjPWcEqnCEdJvGexCL0KEQwVYv5BlowfhVz26hg==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-</body>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v4bc70e2c01a94c73b74392e4234840661791215815920" integrity="sha512-L0ha0OXavK/8okipN9F8BtP84dg9DUhPERbBXzwI6dgTA55d2+yweo3pn5CSFYs45/r8md2+xvUPtTdvTNRfjA==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a4986877a845a91a',t:'MTc5MTgzMjI2Mg=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>

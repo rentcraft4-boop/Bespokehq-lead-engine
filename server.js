@@ -7,6 +7,7 @@ const db = require('./services/db');
 const lmStudio = require('./services/lmStudio');
 const auditor = require('./services/auditor');
 const discovery = require('./services/discovery');
+const overpass = require('./services/overpass');
 const emailer = require('./services/emailer');
 const autopilot = require('./services/autopilot');
 const bridge = require('./services/bridge');
@@ -370,6 +371,21 @@ app.post('/api/leads/:id/outreach', async (req, res) => {
 });
 
 // --- DISCOVERY ENDPOINTS ---
+// R30 — OpenStreetMap harvest: real businesses by trade + city, including ones
+// with NO website at all (the strongest prospect type — invisible online).
+app.post('/api/discover/maps', async (req, res) => {
+  const { niche, location, limit = 30, noWebsiteCap = 5 } = req.body || {};
+  if (!niche || !location) return res.status(400).json({ ok: false, error: 'Niche and Location are required' });
+  try {
+    const result = await overpass.harvest({ niche, location, limit: Number(limit) || 30 });
+    const created = overpass.createNoWebsiteLeads(result.noWebsite, { niche, location }, Number(noWebsiteCap) || 5);
+    db.logEvent('discover', `OSM harvest ${niche} in ${location}: ${result.withWebsite.length} with site, ${result.noWebsite.length} without, ${created.length} no-website leads created`);
+    res.json({ ok: true, withWebsite: result.withWebsite.length, noWebsiteFound: result.noWebsite.length, noWebsiteCreated: created.length, leads: created, query: result.query });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: 'Overpass harvest failed: ' + err.message });
+  }
+});
+
 app.post('/api/discover/url', async (req, res) => {
   const { url, niche, location, contactPerson } = req.body;
   if (!url) return res.status(400).json({ ok: false, error: 'URL is required' });

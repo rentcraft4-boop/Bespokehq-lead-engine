@@ -4,6 +4,7 @@ const db = require('./db');
 const auditor = require('./auditor');
 const lmStudio = require('./lmStudio');
 const discovery = require('./discovery');
+const overpass = require('./overpass');
 const emailer = require('./emailer');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -18,74 +19,95 @@ function saveContactedDomain(domain) {
   return db.saveContactedDomain(domain);
 }
 
-const EXPANDED_TARGET_ROTATION = [
-  // --- UNITED STATES (USA) TARGETS ---
-  { niche: 'HVAC and Air Conditioning Repair', location: 'Miami, FL' },
-  { niche: 'Emergency Plumbers', location: 'Los Angeles, CA' },
-  { niche: 'Roofing and Siding Contractors', location: 'Dallas, TX' },
-  { niche: 'Auto Repair and Mechanics', location: 'Houston, TX' },
-  { niche: 'Med Spa and Botox Clinic', location: 'New York, NY' },
-  { niche: 'Personal Injury Attorney', location: 'Chicago, IL' },
-  { niche: 'Cosmetic Dentistry', location: 'Austin, TX' },
-  { niche: 'General Contractor and Home Remodeling', location: 'Phoenix, AZ' },
-  { niche: 'Electricians and Commercial Wiring', location: 'Atlanta, GA' },
-  { niche: 'Landscaping and Hardscaping', location: 'San Diego, CA' },
-  { niche: 'Real Estate Agents and Realtors', location: 'Seattle, WA' },
-  { niche: 'Handyman and Home Repairs', location: 'Denver, CO' },
-  { niche: 'Auto Detailing and Ceramic Coating', location: 'Las Vegas, NV' },
-  { niche: 'Chiropractor and Wellness Clinic', location: 'Boston, MA' },
-  { niche: 'Commercial Cleaning Services', location: 'Orlando, FL' },
-  { niche: 'Pool Service and Repair', location: 'Tampa, FL' },
-  { niche: 'Pest Control Services', location: 'San Antonio, TX' },
-  { niche: 'Locksmith and Security', location: 'Philadelphia, PA' },
-  { niche: 'CPAs and Tax Accounting', location: 'Charlotte, NC' },
-  { niche: 'Veterinary Hospital and Pet Clinic', location: 'Nashville, TN' },
-  { niche: 'Barbershop and Hair Salon', location: 'San Francisco, CA' },
-  { niche: 'Tree Service and Removal', location: 'Columbus, OH' },
-  { niche: 'Moving and Storage Company', location: 'Indianapolis, IN' },
-  { niche: 'Independent Coffee Roaster and Cafe', location: 'Portland, OR' },
-
-  // --- UNITED KINGDOM (UK) TARGETS ---
-  { niche: 'Plumbers and Heating Engineers', location: 'London' },
-  { niche: 'Auto Mechanics and MOT Garages', location: 'Manchester' },
-  { niche: 'Handyman and Property Maintenance', location: 'Birmingham' },
-  { niche: 'Barbershop and Hair Salon', location: 'London' },
-  { niche: 'Independent Cafe and Bakery', location: 'Bristol' },
-  { niche: 'Electricians and Rewiring', location: 'Leeds' },
-  { niche: 'Roofing and Guttering Contractors', location: 'Birmingham' },
-  { niche: 'Emergency Plumbers', location: 'Manchester' },
-  { niche: 'Car Body Shop and Detailing', location: 'London' },
-  { niche: 'Landscaping and Tree Surgery', location: 'Surrey' },
-  { niche: 'Painting and Decorating Services', location: 'Liverpool' },
-  { niche: 'Estate and Letting Agents', location: 'London' },
-  { niche: 'Aesthetic and Skin Clinic', location: 'Manchester' },
-  { niche: 'Architects and Building Designers', location: 'London' },
-  { niche: 'Private Dental Practice', location: 'London' },
-  { niche: 'Chartered Accountants', location: 'Edinburgh' },
-  { niche: 'Physiotherapy Clinic', location: 'Glasgow' },
-  { niche: 'Locksmith and Security Services', location: 'Sheffield' },
-  { niche: 'Kitchen and Bathroom Fitters', location: 'Newcastle' },
-  { niche: 'Commercial Cleaning Services', location: 'Brighton' },
-
-  // --- CANADA TARGETS ---
-  { niche: 'HVAC and Heating Services', location: 'Toronto, ON' },
-  { niche: 'Plumbing and Drain Services', location: 'Vancouver, BC' },
-  { niche: 'Roofing Contractors', location: 'Calgary, AB' },
-  { niche: 'Auto Repair and Service', location: 'Montreal, QC' },
-  { niche: 'Dental Clinic and Orthodontics', location: 'Ottawa, ON' },
-  { niche: 'Aesthetic Medical Spa', location: 'Edmonton, AB' },
-  { niche: 'General Contractor and Renovations', location: 'Winnipeg, MB' },
-  { niche: 'Electricians and Electrical Contractor', location: 'Victoria, BC' },
-  { niche: 'Real Estate Brokerage', location: 'Halifax, NS' },
-  { niche: 'Landscaping and Snow Removal', location: 'Calgary, AB' },
-
-  // --- AUSTRALIA & ENGLISH METROS ---
-  { niche: 'Plumber and Gas Fitter', location: 'Sydney, Australia' },
-  { niche: 'Electrician and Air Conditioning', location: 'Melbourne, Australia' },
-  { niche: 'Roofing and Gutter Repairs', location: 'Brisbane, Australia' },
-  { niche: 'Auto Mechanic and Service', location: 'Perth, Australia' },
-  { niche: 'Physiotherapy and Dental Clinic', location: 'Dublin, Ireland' }
+/* R31 expansion — this used to be a hand-written list of 61 fixed (niche, city)
+ * pairs. Every pair saturated within hours of each sweep (dedupe against banked
+ * leads + the contacted ledger), which is where the "no leads today" days came
+ * from. Now a curated niche list crosses a much wider city list: 30 niches x
+ * ~107 cities = ~3,200 fresh combinations per full sweep (vs 61). Deterministic:
+ * the same cycle index always yields the same target, so tests can lock it. */
+const ROTATION_NICHES = [
+  // home & trade services
+  'HVAC and Air Conditioning Repair',
+  'Emergency Plumbers',
+  'Roofing and Siding Contractors',
+  'General Contractor and Home Remodeling',
+  'Electricians and Commercial Wiring',
+  'Handyman and Home Repairs',
+  'Painting and Decorating Services',
+  'Landscaping and Hardscaping',
+  'Tree Service and Removal',
+  'Pool Service and Repair',
+  'Pest Control Services',
+  'Locksmith and Security',
+  'Moving and Storage Company',
+  'Commercial Cleaning Services',
+  // auto
+  'Auto Repair and Mechanics',
+  'Auto Mechanics and MOT Garages',
+  'Auto Detailing and Ceramic Coating',
+  // health & beauty
+  'Med Spa and Botox Clinic',
+  'Cosmetic Dentistry',
+  'Chiropractor and Wellness Clinic',
+  'Physiotherapy Clinic',
+  'Barbershop and Hair Salon',
+  // professional
+  'Personal Injury Attorney',
+  'CPAs and Tax Accounting',
+  'Real Estate Agents and Realtors',
+  'Veterinary Hospital and Pet Clinic',
+  // hospitality
+  'Independent Coffee Roaster and Cafe',
+  // UK & AU phrasing
+  'Plumbers and Heating Engineers',
+  'Estate and Letting Agents',
+  'Plumber and Gas Fitter',
 ];
+
+const ROTATION_CITIES = [
+  // --- United States ---
+  'Miami, FL', 'Los Angeles, CA', 'Dallas, TX', 'Houston, TX', 'New York, NY',
+  'Chicago, IL', 'Austin, TX', 'Phoenix, AZ', 'Atlanta, GA', 'San Diego, CA',
+  'Seattle, WA', 'Denver, CO', 'Las Vegas, NV', 'Boston, MA', 'Orlando, FL',
+  'Tampa, FL', 'San Antonio, TX', 'Philadelphia, PA', 'Charlotte, NC', 'Nashville, TN',
+  'San Francisco, CA', 'Columbus, OH', 'Indianapolis, IN', 'Portland, OR', 'Minneapolis, MN',
+  'Detroit, MI', 'St. Louis, MO', 'Baltimore, MD', 'Milwaukee, WI', 'Kansas City, MO',
+  'Raleigh, NC', 'Richmond, VA', 'Jacksonville, FL', 'Oklahoma City, OK', 'Tulsa, OK',
+  'Memphis, TN', 'Louisville, KY', 'Salt Lake City, UT', 'Boise, ID', 'Albuquerque, NM',
+  'Tucson, AZ', 'Fresno, CA', 'Sacramento, CA', 'San Jose, CA', 'Oakland, CA',
+  'Mesa, AZ', 'Colorado Springs, CO', 'Omaha, NE', 'Wichita, KS', 'New Orleans, LA',
+  'Birmingham, AL', 'Pittsburgh, PA', 'Cincinnati, OH', 'Cleveland, OH', 'Hartford, CT',
+  'Providence, RI', 'Newark, NJ', 'Virginia Beach, VA', 'Portland, ME', 'Madison, WI',
+  // --- United Kingdom ---
+  'London', 'Manchester', 'Birmingham', 'Leeds', 'Glasgow',
+  'Liverpool', 'Bristol', 'Sheffield', 'Edinburgh', 'Newcastle upon Tyne',
+  'Nottingham', 'Leicester', 'Coventry', 'Brighton', 'Southampton',
+  'Cardiff', 'Swansea', 'Belfast', 'Portsmouth', 'Plymouth',
+  'Norwich', 'York', 'Oxford', 'Cambridge',
+  // --- Canada ---
+  'Toronto, ON', 'Vancouver, BC', 'Calgary, AB', 'Montreal, QC', 'Ottawa, ON',
+  'Edmonton, AB', 'Winnipeg, MB', 'Victoria, BC', 'Halifax, NS', 'Quebec City, QC',
+  'Hamilton, ON', 'London, ON', 'Saskatoon, SK', 'Regina, SK',
+  // --- Australia ---
+  'Sydney, Australia', 'Melbourne, Australia', 'Brisbane, Australia', 'Perth, Australia',
+  'Adelaide, Australia', 'Gold Coast, Australia', 'Canberra, Australia', 'Hobart, Australia',
+  'Darwin, Australia',
+];
+
+/* Every niche crosses every city exactly once. The +i*11 offset staggers each
+ * niche's city order so consecutive niches start in different regions. */
+const EXPANDED_TARGET_ROTATION = [];
+for (let i = 0; i < ROTATION_NICHES.length; i++) {
+  for (let j = 0; j < ROTATION_CITIES.length; j++) {
+    EXPANDED_TARGET_ROTATION.push({
+      niche: ROTATION_NICHES[i],
+      location: ROTATION_CITIES[(j + i * 11) % ROTATION_CITIES.length],
+    });
+  }
+}
+
+/* R31: OSM cycles run every OSM_EVERY-th cycle (default 2 — was every 3rd). */
+const OSM_EVERY = Math.max(1, Number(process.env.OSM_EVERY) || 2);
 
 class AutopilotService {
   constructor() {
@@ -154,8 +176,32 @@ class AutopilotService {
       this.currentAction = `Hunting fresh live websites for ${this.lastTarget}...`;
       console.log(`⚡ [Autopilot] ${this.currentAction}`);
 
-      // 2. Discover live websites across search engines
-      const candidates = await discovery.searchNicheLeads(target.niche, target.location, 12);
+      // 2. Discover — R30: every 3rd cycle hunts OpenStreetMap instead of search
+      // engines. OSM also finds businesses with NO website (created phone-first;
+      // they have no email, so the quality gate will never auto-email them).
+      this.cycleCount = (this.cycleCount || 0) + 1;
+      let candidates;
+      if (this.cycleCount % OSM_EVERY === 0) {
+        try {
+          this.currentAction = `Hunting OpenStreetMap listings for ${this.lastTarget}...`;
+          const maps = await overpass.harvest({ niche: target.niche, location: target.location, limit: 30 });
+          const noSite = overpass.createNoWebsiteLeads(maps.noWebsite, target, 5);
+          if (noSite.length) console.log(`⚡ [Autopilot] OSM: +${noSite.length} no-website prospects (phone-first, never auto-emailed)`);
+          candidates = maps.withWebsite.map((r) => ({ url: r.website, title: r.name, snippet: 'OpenStreetMap listing', osm: true }));
+          console.log(`⚡ [Autopilot] OSM: ${candidates.length} listed businesses flow into the audit pipeline`);
+        } catch (e) {
+          console.warn('[Autopilot] OSM harvest failed — falling back to search engines:', e.message);
+          candidates = await discovery.searchNicheLeads(target.niche, target.location, 12);
+        }
+        // R31: OSM returned zero (mirrors down or nothing new listed) → do not waste
+        // the cycle, fall back to search engines too.
+        if (!candidates.length) {
+          console.log('[Autopilot] OSM: nothing new listed — falling back to search engines this cycle');
+          candidates = await discovery.searchNicheLeads(target.niche, target.location, 12);
+        }
+      } else {
+        candidates = await discovery.searchNicheLeads(target.niche, target.location, 12);
+      }
       this.stats.autoScrapedCount += candidates.length;
 
       // 3. Deduplication Check (Against database and historical contacted domains)
@@ -195,7 +241,8 @@ class AutopilotService {
               companyName: item.title,
               niche: target.niche,
               location: target.location,
-              notes: item.snippet
+              notes: item.snippet,
+              source: item.osm ? 'osm' : undefined
             }, contactFilter);
 
             if (!lead) continue;
@@ -230,6 +277,12 @@ class AutopilotService {
       // Also process any pending un-contacted leads in the sheet
       await this.processPendingQueue(settings);
 
+      // R31: work the follow-up queue — most cold-email replies arrive on touch
+      // #2, not #1. Selection is the tested pickFollowUpTargets(); sends reuse
+      // sendOutreachEmail so the gate, ledger, daily cap and compliance footer
+      // all still apply. A lead gets at most ONE follow-up (gate: pitchHistory ≥ 2 refused).
+      try { await this.processFollowUps(); } catch (e) { console.warn('[Autopilot] follow-ups:', e.message); }
+
       this.currentAction = `Idle (Last: ${this.lastTarget} - Emailed ${this.stats.autoOutreachedCount} leads)`;
     } catch (err) {
       console.warn('Autopilot cycle error:', err.message);
@@ -255,6 +308,39 @@ class AutopilotService {
         } catch (e) {}
       }
     }
+  }
+
+  /* R31 — send due follow-up nudges (max AUTO_FOLLOWUPS_PER_CYCLE per cycle,
+   * default 8; the shared daily send cap still applies). Follow-up copy is
+   * variant-aware and lives in emailer.followUpMessage. On success the lead's
+   * nextFollowUpDate moves out 14 days so the Outreach board shows it as
+   * in-flight, not perpetually overdue. */
+  async processFollowUps() {
+    const today = new Date().toISOString().split('T')[0];
+    const due = pickFollowUpTargets(db.getLeads(), today);
+    if (!due.length) return 0;
+    const perCycle = Math.max(1, Number(process.env.AUTO_FOLLOWUPS_PER_CYCLE) || 8);
+    let sent = 0;
+    for (const lead of due.slice(0, perCycle)) {
+      if (dailySentCount(db.getLeads()) >= sendCap()) {
+        console.log('⚡ [Autopilot] Follow-ups paused — daily send cap reached');
+        break;
+      }
+      try {
+        const { subject, body } = emailer.followUpMessage(lead);
+        await emailer.sendOutreachEmail(lead.id, subject, body, { auto: true });
+        db.updateLead(lead.id, { nextFollowUpDate: new Date(Date.now() + 86400000 * 14).toISOString().split('T')[0] });
+        this.stats.followUpsSent = (this.stats.followUpsSent || 0) + 1;
+        sent++;
+      } catch (e) {
+        console.warn(`[Autopilot] follow-up to ${lead.companyName || lead.id} skipped:`, e.message);
+      }
+    }
+    if (sent) {
+      console.log(`⚡ [Autopilot] Follow-ups: ${sent} nudge${sent === 1 ? '' : 's'} sent (${due.length} were due, ${this.stats.followUpsSent} all-time)`);
+      db.logEvent('outreach', `Follow-up nudges sent this cycle: ${sent} (of ${due.length} due)`);
+    }
+    return sent;
   }
 
   async runManualBatch(limit = 25) {
@@ -303,6 +389,19 @@ class AutopilotService {
   }
 }
 
+/* R31 — follow-up selection (pure, tested): a lead is due for its ONE follow-up
+ * when it was pitched exactly once (pitchHistory.length === 1), has an email,
+ * is still in 'Outreach Sent', and nextFollowUpDate has arrived. Anything else
+ * (never pitched, already followed up, stopped, no email) is never picked. */
+function pickFollowUpTargets(leads, todayStr) {
+  return (leads || []).filter((l) =>
+    l.status === 'Outreach Sent' &&
+    Array.isArray(l.pitchHistory) && l.pitchHistory.length === 1 &&
+    Boolean(l.email) &&
+    Boolean(l.nextFollowUpDate) && String(l.nextFollowUpDate) <= String(todayStr)
+  );
+}
+
 module.exports = new AutopilotService();
 
 /* ── R29 send-rate protection ──
@@ -322,3 +421,8 @@ function dailySentCount(leads, now = new Date()) {
 }
 module.exports.sendCap = sendCap;
 module.exports.dailySentCount = dailySentCount;
+module.exports.pickFollowUpTargets = pickFollowUpTargets;
+module.exports.ROTATION_NICHES = ROTATION_NICHES;
+module.exports.ROTATION_CITIES = ROTATION_CITIES;
+module.exports.OSM_EVERY = OSM_EVERY;
+module.exports.ROTATION_SIZE = EXPANDED_TARGET_ROTATION.length;

@@ -183,6 +183,40 @@ async function sendOutreachEmail(leadId, customSubject, customBody, opts = {}) {
   };
 }
 
+/* R31 — follow-up nudge (touch #2). Short, variant-aware, honest: it may only
+   reference what the audit actually measured (load time, missing structured data).
+   The compliance footer (opt-out + address) is appended by sendOutreachEmail. */
+function followUpMessage(lead) {
+  const first = String(lead.contactPerson || '').trim().split(/\s+/)[0] || 'there';
+  const company = lead.companyName || 'your business';
+  const variant = String(lead.outreachVariant || '');
+  if (variant.includes('speed')) {
+    const speed = lead.ttfbMs ? (lead.ttfbMs / 1000).toFixed(1) + 's' : '';
+    return {
+      subject: `Re: ${company}'s load time`,
+      body: `Hi ${first},
+
+Following up on my last note about ${company}'s website${speed ? ` — when I checked, it loaded in about ${speed} on mobile` : ''}. Every extra second sends callers to the next business.
+
+The offer stands: a free homepage mockup of a faster ${company}, yours to keep either way. Want me to build it?
+
+Evan
+Founder, BeSpokeHQ · bespoke-hq.com`,
+    };
+  }
+  return {
+    subject: `Re: ${company} and AI search`,
+    body: `Hi ${first},
+
+Quick follow-up: more customers are asking AI assistants for a ${String(lead.niche || 'local').toLowerCase()} business in ${lead.location || 'your area'} — and when I looked, ${company}'s site was missing the structured data those assistants rely on most. That's fixable without a rebuild.
+
+Happy to send you a free AEO audit showing exactly where ${company} stands today. Want it?
+
+Evan
+Founder, BeSpokeHQ · bespoke-hq.com`,
+  };
+}
+
 function defaultSubject(plan, lead) {
   const map = {
     plan1: `Quick question about ${lead.companyName}'s website`,
@@ -240,4 +274,4 @@ async function sendRawMail(to, subject, text) {
   return deliverMail({ to, subject, text });
 }
 
-module.exports = { sendTestEmail, sendOutreachEmail, resolveAndCheck, defaultBody, getTransporter, getSmtpConfig, sendRawMail, deliverMail };
+module.exports = { sendTestEmail, sendOutreachEmail, resolveAndCheck, defaultBody, followUpMessage, getTransporter, getSmtpConfig, sendRawMail, deliverMail };

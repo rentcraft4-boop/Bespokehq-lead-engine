@@ -234,6 +234,7 @@ class DiscoveryService {
         website: audit.url || url,
         niche: extraData.niche || 'Business',
         location: extraData.location || '',
+        source: extraData.source || '',
         contactPerson: extraData.contactPerson || '',
         email: extraData.email || '',
         phone: extraData.phone || '',
@@ -276,6 +277,7 @@ class DiscoveryService {
       ttfbMs: audit.ttfbMs,
       performanceScore: audit.performanceScore,
       issuesDetected: audit.issuesDetected,
+      source: extraData.source || '',
       notes: extraData.notes || audit.metaDescription
     };
 

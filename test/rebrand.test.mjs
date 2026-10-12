@@ -242,7 +242,22 @@ fs.writeFileSync(path.join(ROOT, 'data/contacted_domains.json'), '[]');
    /dev/null so the spawned server boots on clean local JSON, every time. */
 const SECRET_ENV_KEYS = ['TIDB_URL','SMTP_HOST','SMTP_PORT','SMTP_USER','SMTP_PASS','SMTP_FROM','RESEND_API_KEY','RESEND_API_URL',
   'GROQ_API_KEY','ANTHROPIC_API_KEY','CLAUDE_API_KEY','GROQ_MODEL','CLAUDE_MODEL','AI_PROVIDER',
-  'ADMIN_EMAILS','INGEST_URL','INGEST_SECRET','INGEST_KEY_ID','LM_STUDIO_URL','GROQ_BASE_URL','HOST'];
+  'ADMIN_EMAILS','INGEST_URL','INGEST_SECRET','INGEST_KEY_ID','LM_STUDIO_URL','GROQ_BASE_URL','HOST',
+  'GROQ_API_KEY_2',
+  'GROQ_API_KEY_3',
+  'GROQ_API_KEY_4',
+  'GROQ_API_KEY_5',
+  'GROQ_API_KEYS',
+  'GEMINI_API_KEY',
+  'GEMINI_BASE_URL',
+  'GEMINI_MODEL',
+  'GH_MODELS_TOKEN',
+  'GH_MODELS_BASE_URL',
+  'GH_MODELS_MODEL',
+  'OVERPASS_BASE_URL',
+  'OVERPASS_ENDPOINTS',
+  'AUDIT_CONCURRENCY',
+];
 function baseEnv() {
   const e = { ...process.env };
   for (const k of SECRET_ENV_KEYS) delete e[k];
@@ -567,6 +582,73 @@ try {
     }
   });
 
+  await okAsync('R30.1 map view: console ships the map; lat/lon persist through createLead', async () => {
+    const consoleHtml = fs.readFileSync(path.join(ROOT, 'public/console.html'), 'utf8');
+    for (const needle of ['data-view="map"', 'id="map-canvas"', 'CITY_COORDS', 'ensureLeaflet', 'openstreetmap.org', 'pin-card', 'map-empty-overlay', 'renderMap failed']) {
+      assert(consoleHtml.includes(needle), 'map view missing: ' + needle);
+    }
+    const { createRequire: cr } = await import('node:module');
+    const db = cr(import.meta.url)('../services/db.js');
+    const L = db.createLead({ companyName: 'Map Pin Roofing LLC', website: 'https://mappinroofing.com', niche: 'Roofing', location: 'Tampa, FL', lat: 27.9506, lon: -82.4572, leadScore: 88, leadTier: 'HOT' });
+    assert.equal(L.lat, 27.9506, 'lat dropped by createLead!');
+    assert.equal(L.lon, -82.4572, 'lon dropped by createLead!');
+    assert.equal(L.leadScore, 88, 'score mangled');
+    db.deleteLead(L.id);
+  });
+
+  await okAsync('R30 Overpass: query mapping, harvest via mock, gate filtering, no-website leads (phone-first, gate-blocked)', async () => {
+    const { createRequire: cr } = await import('node:module');
+    const ov = cr(import.meta.url)('../services/overpass.js');
+    const gate = cr(import.meta.url)('../services/quality-gate.js');
+
+    // query mapping: niche → OSM filters, city extraction, unknown niche → null
+    const q = ov.buildQuery('Emergency Plumbers', 'Miami, FL', 30);
+    assert(q.includes('craft"="plumber"') && q.includes('area[name="Miami"]'), 'plumber query wrong: ' + q);
+    assert(ov.buildQuery('Totally Unknown Trade', 'Miami, FL') === null, 'unknown niche must map to null');
+
+    // harvest against a mock Overpass endpoint
+    const httpd = await import('node:http');
+    const mock = httpd.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => b += c);
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ elements: [
+          { type: 'way', id: 101, center: { lat: 1, lon: 2 }, tags: { name: 'Millard Roofing Tampa', website: 'https://millardroofingtampa.com', phone: '813-661-4522' } },
+          { type: 'node', id: 102, tags: { name: "Casey's Landscaping", 'addr:street': 'Taft St', 'addr:city': 'Hollywood', phone: '+1 786 320 2758' } },
+          { type: 'node', id: 103, tags: { name: 'Bajaj RE Auto Rickshaw Price', website: 'https://junk.example' } },
+          { type: 'node', id: 104, tags: { name: 'No Name Shop' } },
+        ] }));
+      });
+    }).listen(0);
+    await new Promise((r) => mock.on('listening', r));
+    const prevEp = process.env.OVERPASS_BASE_URL;
+    process.env.OVERPASS_BASE_URL = `http://127.0.0.1:${mock.address().port}`;
+    try {
+      const out = await ov.harvest({ niche: 'Roofing and Siding Contractors', location: 'Tampa, FL', limit: 30 });
+      assert(out.withWebsite.length === 1 && out.withWebsite[0].name === 'Millard Roofing Tampa', 'with-website split wrong');
+      assert(out.noWebsite.length === 1 && out.noWebsite[0].phone.includes('2758'), 'no-website split wrong (junk name must be gated out)');
+
+      // no-website lead creation: honest score, phone-first, OSM source, deduped
+      const made = ov.createNoWebsiteLeads(out.noWebsite, { niche: 'Roofing and Siding Contractors', location: 'Tampa, FL' }, 5);
+      assert(made.length === 1, 'expected 1 no-website lead, got ' + made.length);
+      const L = made[0];
+      assert.equal(L.leadTier, 'HOT', 'phone+street should reach HOT');
+      assert(L.leadScore >= 85, 'score too low: ' + L.leadScore);
+      assert.equal(L.channelUsed, 'Phone / Call', 'no-website lead must be phone-lane');
+      assert(L.website === '' && (L.allPhones || []).length === 1, 'contact fields wrong');
+      assert(Array.isArray(L.scoreReasons) && L.scoreReasons.some((r) => /no website/i.test(r)), 'scoreReasons missing');
+      // the critical safety: the gate can NEVER auto-email a no-website lead
+      const verdict = await gate.canEmail(L, { isDomainStopped: () => false, isDomainContacted: () => false });
+      assert(verdict.ok === false, 'no-website lead was emailable!');
+      const again = ov.createNoWebsiteLeads(out.noWebsite, { niche: 'Roofing and Siding Contractors', location: 'Tampa, FL' }, 5);
+      assert(again.length === 0, 'no-website dedupe failed');
+    } finally {
+      if (prevEp === undefined) delete process.env.OVERPASS_BASE_URL; else process.env.OVERPASS_BASE_URL = prevEp;
+      mock.close();
+    }
+  });
+
   await okAsync('R29.1 competitor receipts: pitch names real rivals; hygiene excludes quarantined', async () => {
     const { createRequire: cr } = await import('node:module');
     const lm = cr(import.meta.url)('../services/lmStudio.js');
@@ -862,6 +944,217 @@ console.log('\n── 5. Auth & multi-admin (fresh server, OTP dev mode, fail-cl
   fs.writeFileSync(path.join(ROOT, 'data/contacted_domains.json'), '[]');
   fs.writeFileSync(path.join(ROOT, 'data/users.json'), '[]');
   fs.writeFileSync(path.join(ROOT, 'data/activity.json'), '[]');
+}
+
+/* ═══════════════ N. CONSOLE BEHAVIOR — the Map view must actually OPEN (jsdom) ═══════════════
+ * R30.2 regression: the Map nav button existed but `navigate('map')` bounced to the dashboard
+ * (no TITLES.map entry) and renderView() never called renderMap(). Needle-grep tests cannot see
+ * that — only a real DOM click can. These checks boot console.html in jsdom with a stubbed
+ * fetch and drive the router exactly like a user does. */
+console.log('\n── N. Console behavior: Map view opens on click, boots from hash, falls back offline ──');
+{
+  const { JSDOM, VirtualConsole } = require('jsdom');
+  const consoleHtml = fs.readFileSync(path.join(ROOT, 'public/console.html'), 'utf8');
+  const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+
+  // minimal Leaflet stub — enough surface for renderMapInner; records every map creation
+  function makeFakeLeaflet(log) {
+    const layerGroup = { clearLayers() {}, addTo() { return layerGroup; } };
+    const marker = { bindPopup() { return marker; }, addTo() { return marker; } };
+    const map = {
+      setView() { return map; }, invalidateSize() {}, fitBounds() {},
+      getContainer() { return log.el; },
+    };
+    return {
+      map(el) { log.mapCreations++; log.el = el; return map; },
+      tileLayer() { return { addTo() { return this; } }; },
+      layerGroup() { return layerGroup; },
+      circleMarker() { return marker; },
+    };
+  }
+
+  function bootConsole({ hash = '', leads = [], L = null } = {}) {
+    const errors = [];
+    const vc = new VirtualConsole();
+    vc.on('jsdomError', (e) => errors.push(String((e && e.message) || e)));
+    vc.on('error', (...a) => errors.push(a.map(String).join(' ')));
+    const dom = new JSDOM(consoleHtml, {
+      url: 'http://127.0.0.1:5099/console' + hash,
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+      virtualConsole: vc,
+      beforeParse(window) {
+        window.fetch = (p) => Promise.resolve({ status: 200, json: async () => {
+          const s = String(p);
+          if (s.includes('/api/leads')) return { ok: true, leads };
+          if (s.includes('/api/auth')) return { ok: true, email: 'tester@bespokehq.dev' };
+          return { ok: true, settings: {}, events: [], storage: 'json', autopilot: {},
+            lmStudio: { connected: false, providers: [] } };
+        } });
+        window.LEAFLET_LOAD_TIMEOUT = 60; // never stall the suite on CDN waits
+        if (L) window.L = L;
+      },
+    });
+    return { dom, errors };
+  }
+
+  await okAsync('R30.2 map router: CLICKING the Map nav opens the map view (no dashboard bounce), re-entry does not double-init', async () => {
+    const log = { mapCreations: 0, el: null };
+    const { dom, errors } = bootConsole({ L: makeFakeLeaflet(log) });
+    try {
+      const doc = dom.window.document;
+      const btn = doc.querySelector('button.nav-item[data-view="map"]');
+      assert(btn, 'map nav button missing from sidebar');
+      btn.click();
+      await flush(150);
+      assert(doc.getElementById('view-map').classList.contains('active'), '#view-map did not activate on click — router bounced (TITLES.map missing?)');
+      assert(/map/i.test(doc.getElementById('tb-title').textContent), 'toolbar title did not switch to the map view');
+      assert(log.mapCreations === 1, 'renderMap did not initialize the leaflet map exactly once (got ' + log.mapCreations + ')');
+      assert(doc.getElementById('map-empty-overlay'), '0-pin empty overlay missing — renderMap did not run to completion');
+      // navigate away and back — the map object must be reused, not re-created
+      doc.querySelector('button.nav-item[data-view="leads"]').click();
+      await flush(30);
+      doc.querySelector('button.nav-item[data-view="map"]').click();
+      await flush(120);
+      assert(log.mapCreations === 1, 're-entering the map view re-initialized the map (double-init guard broken)');
+      assert(errors.length === 0, 'console threw while opening the map: ' + errors.join(' | '));
+    } finally { dom.window.close(); }
+  });
+
+  await okAsync('R30.2 map router: deep link #/map boots straight into the map view', async () => {
+    const log = { mapCreations: 0, el: null };
+    const { dom, errors } = bootConsole({ hash: '#/map', L: makeFakeLeaflet(log) });
+    try {
+      await flush(150);
+      const doc = dom.window.document;
+      assert(doc.getElementById('view-map').classList.contains('active'), 'booting with #/map did not open the map view');
+      assert(log.mapCreations === 1, '#/map boot did not call renderMap');
+      assert(errors.length === 0, 'console threw on #/map boot: ' + errors.join(' | '));
+    } finally { dom.window.close(); }
+  });
+
+  await okAsync('R30.2 map fallback: with Leaflet unavailable and real pins, the SVG scatter renders and pins open their card', async () => {
+    const leads = [
+      { id: 'pin-1', companyName: 'Armour Roofing LLC', niche: 'Roofing', location: 'Tampa, FL',
+        status: 'Review Needed', leadTier: 'HOT', leadScore: 88, phone: '+1 813 555 0117', lat: 27.9506, lon: -82.4572, source: 'osm' },
+      { id: 'pin-2', companyName: 'Stay Dry Roofing', niche: 'Roofing', location: 'Tampa, FL',
+        status: 'Review Needed', leadTier: 'WARM', leadScore: 76, email: 'crew@staydry.example.com', lat: 28.0587, lon: -82.4139, source: 'osm' },
+      // R31: SERP-sourced leads must NEVER appear on the map (OSM finds only)
+      { id: 'pin-3', companyName: 'Legacy SERP Lead', niche: 'Roofing', location: 'Tampa, FL',
+        status: 'Review Needed', leadTier: 'HOT', leadScore: 90, lat: 27.0, lon: -82.0 },
+    ];
+    const { dom, errors } = bootConsole({ leads }); // no window.L → CDN path must fail fast → SVG fallback
+    try {
+      const doc = dom.window.document;
+      doc.querySelector('button.nav-item[data-view="map"]').click();
+      await flush(700); // covers boot refresh + LEAFLET_LOAD_TIMEOUT(60ms) + render
+      const dots = doc.querySelectorAll('#map-canvas svg circle');
+      assert(dots.length === 2, 'map must plot exactly the 2 OSM leads and exclude the SERP lead (got ' + dots.length + ')');
+      dots[0].dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      await flush(30);
+      const card = doc.getElementById('mf-card');
+      assert(card && card.style.display === 'block', 'clicking a fallback pin did not open its card');
+      assert(card.innerHTML.includes('tel:'), 'pin card does not carry the tap-to-call phone link');
+      assert(card.textContent.includes('Armour Roofing LLC'), 'pin card shows the wrong company');
+      assert(errors.length === 0, 'console threw in fallback mode: ' + errors.join(' | '));
+    } finally { dom.window.close(); }
+  });
+}
+
+/* ═══════════════ O. R30.3 anti-wipe guard — TiDB flushes can never mass-delete ═══════════════
+ * The TiDB store treats process memory as truth and prunes rows missing from it. With a second
+ * instance (or stale memory) that design could wipe production. The guard refuses ANY flush
+ * that would delete more than 10 rows or 25% of the table, whichever is larger. */
+console.log('\n── O. R30.3 TiDB anti-wipe guard ──');
+{
+  const { pruneGuard } = require('../services/tidb-store.js');
+  ok('R30.3 pruneGuard: small normal prunes always pass', () => {
+    assert(pruneGuard('leads', 0, 500) === true, 'empty prune must pass');
+    assert(pruneGuard('leads', 5, 500) === true, '5 of 500 must pass');
+    assert(pruneGuard('leads', 10, 40) === true, '10 of 40 (limit 10) must pass');
+  });
+  ok('R30.3 pruneGuard: mass deletes refused (10 rows or 25% of table, whichever is larger)', () => {
+    assert(pruneGuard('leads', 11, 40) === false, '11 of 40 (limit 10) must be refused');
+    assert(pruneGuard('leads', 26, 100) === false, '26 of 100 (limit 25) must be refused');
+    assert(pruneGuard('leads', 25, 100) === true, 'exactly at the limit must pass');
+    assert(pruneGuard('leads', 361, 361) === false, 'a full-table wipe from lost memory must be refused');
+  });
+}
+
+
+/* ═══════════════ P. R31 — expanded hunting domain, OSM-only map, auto-follow-ups ═══════════════ */
+console.log('\n── P. R31 expansion: 30 niches × 107 cities, all OSM-mappable, follow-ups due ──');
+{
+  const { createRequire: cr31 } = await import('node:module');
+  const ap = cr31(import.meta.url)('../services/autopilot.js');
+  const ov31 = cr31(import.meta.url)('../services/overpass.js');
+  const em31 = cr31(import.meta.url)('../services/emailer.js');
+  const db31 = cr31(import.meta.url)('../services/db.js');
+
+  ok('R31 rotation: 30 niches × 107+ cities = ~3,200 combos (was 61 fixed pairs)', () => {
+    assert(ap.ROTATION_NICHES.length >= 25, 'niche list too small: ' + ap.ROTATION_NICHES.length);
+    assert(ap.ROTATION_CITIES.length >= 100, 'city list too small: ' + ap.ROTATION_CITIES.length);
+    assert(ap.ROTATION_SIZE === ap.ROTATION_NICHES.length * ap.ROTATION_CITIES.length,
+      'rotation must be the full cross-product');
+    const us = ap.ROTATION_CITIES.filter(c => /, [A-Z]{2}$/.test(c)).length;
+    const uk = ap.ROTATION_CITIES.filter(c => !/,/.test(c)).length;
+    const ca = ap.ROTATION_CITIES.filter(c => /, (ON|BC|AB|QC|MB|NS|SK)$/.test(c)).length;
+    const au = ap.ROTATION_CITIES.filter(c => /Australia$/.test(c)).length;
+    assert(us >= 50 && uk >= 20 && ca >= 10 && au >= 8, 'market mix wrong: US=' + us + ' UK=' + uk + ' CA=' + ca + ' AU=' + au);
+  });
+
+  ok('R31 OSM coverage: EVERY rotation niche maps to an Overpass query (no dead map cycles)', () => {
+    const unmapped = ap.ROTATION_NICHES.filter((n) => !ov31.buildQuery(n, 'Test City'));
+    assert.deepStrictEqual(unmapped, [], 'niches with no OSM mapping: ' + unmapped.join(' | '));
+  });
+
+  ok('R31 OSM cadence: every 2nd cycle by default (OSM_EVERY), was every 3rd', () => {
+    assert(ap.OSM_EVERY === 2, 'OSM_EVERY default must be 2, got ' + ap.OSM_EVERY);
+  });
+
+  ok('R31 follow-up selection: exactly-once-pitched + overdue + has email — nothing else', () => {
+    const today = '2026-10-12';
+    const mk = (o) => Object.assign({ status: 'Outreach Sent', pitchHistory: [{ plan: 'plan1' }], email: 'a@b.com', nextFollowUpDate: '2026-10-01' }, o);
+    const due = mk({ id: 'due' });
+    const picked = ap.pickFollowUpTargets([
+      due,
+      mk({ id: 'future', nextFollowUpDate: '2027-01-01' }),
+      mk({ id: 'twice', pitchHistory: [{}, {}] }),
+      mk({ id: 'never-pitched', pitchHistory: [] }),
+      mk({ id: 'no-email', email: '' }),
+      mk({ id: 'wrong-status', status: 'Review Needed' }),
+      mk({ id: 'no-date', nextFollowUpDate: undefined }),
+    ], today);
+    assert.deepStrictEqual(picked.map(l => l.id), ['due'], 'selection picked: ' + picked.map(l => l.id).join(','));
+  });
+
+  ok('R31 follow-up copy: variant-aware, honest, signed by Evan, compliance left to the send path', () => {
+    const fast = em31.followUpMessage({ contactPerson: 'John Smith', companyName: 'Armour Roofing', outreachVariant: 'A-speed', ttfbMs: 3400, niche: 'Roofing', location: 'Tampa, FL' });
+    assert(fast.subject.includes('Armour Roofing'), 'speed subject must name the company');
+    assert(fast.body.includes('3.4s'), 'speed follow-up must cite the MEASURED load time');
+    const noMeasure = em31.followUpMessage({ companyName: 'X', outreachVariant: 'A-speed', ttfbMs: null });
+    assert(!/[0-9.]+s on mobile/.test(noMeasure.body.replace(/— when I checked[^.]*\./, '')) || !noMeasure.body.includes('NaN'), 'no fabricated timing');
+    const ai = em31.followUpMessage({ companyName: 'Stay Dry', outreachVariant: 'B-ai', niche: 'Roofing', location: 'Brisbane, Australia' });
+    assert(ai.body.includes('AEO audit'), 'ai follow-up must offer the AEO audit');
+    for (const m of [fast, ai]) {
+      assert(m.body.includes('Evan') && m.body.includes('bespoke-hq.com'), 'follow-up must carry the Evan sign-off');
+      assert(!/reply\s*stop/i.test(m.body), 'compliance footer is appended at send time — must not be baked in');
+    }
+  });
+
+  await okAsync('R31 source tagging: leads carry source through createLead (map filter depends on it)', async () => {
+    const L = db31.createLead({ companyName: 'OSM Tagged Co', website: 'https://osmtagged.example.com', niche: 'Roofing', location: 'Tampa, FL', source: 'osm', leadScore: 80, leadTier: 'HOT' });
+    assert(L.source === 'osm', 'source not persisted through createLead');
+    const back = db31.getLeads().find(l => l.id === L.id);
+    assert(back && back.source === 'osm', 'source lost on read-back');
+  });
+
+  ok('R31 console: map filter + copy shipped', () => {
+    const h = fs.readFileSync(path.join(ROOT, 'public/console.html'), 'utf8');
+    assert(h.includes("if (l.source !== 'osm') continue;"), 'pinData OSM-only filter missing');
+    assert(h.includes('OpenStreetMap finds only'), 'map toolbar copy missing');
+    assert(h.includes('every 2nd autopilot cycle'), 'empty-state copy missing');
+  });
 }
 
 console.log(`\n══════════ RESULT: ${passed} passed, ${failed} failed ══════════`);

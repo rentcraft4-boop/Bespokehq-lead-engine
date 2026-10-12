@@ -123,6 +123,17 @@ async function loadAll() {
 
 const scheduleFlush = (kind) => dirty.add(kind);
 
+// R30.3 anti-wipe guard: a flush may prune at most 10 rows or 25% of the table,
+// whichever is LARGER. Anything bigger means this process's memory disagrees with
+// the database (a second instance, a stale boot, human error) — refuse loudly and
+// delete nothing. Mass deletes must be explicit (run the SQL by hand on purpose).
+const pruneGuard = (what, goneCount, haveCount) => {
+  const limit = Math.max(10, Math.floor(haveCount * 0.25));
+  if (goneCount <= limit) return true;
+  console.error(`[tidb] GUARD: skipped pruning ${goneCount} of ${haveCount} ${what} (limit ${limit}) — this process's copy disagrees with the database (second instance or stale memory?). NOTHING was deleted.`);
+  return false;
+};
+
 function chunk(arr, n) {
   const out = [];
   for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
@@ -144,7 +155,9 @@ async function flushLeads() {
   const [have] = await pool.query('SELECT id FROM leads');
   const keep = new Set(data.leads.map((l) => l.id));
   const gone = have.map((r) => r.id).filter((id) => !keep.has(id));
-  for (const part of chunk(gone, 100)) await pool.query('DELETE FROM leads WHERE id IN (?)', [part]);
+  if (pruneGuard('leads', gone.length, have.length)) {
+    for (const part of chunk(gone, 100)) await pool.query('DELETE FROM leads WHERE id IN (?)', [part]);
+  }
 }
 
 async function flushSettings() {
@@ -163,7 +176,9 @@ async function flushContacted() {
   const [have] = await pool.query('SELECT domain FROM contacted_domains');
   const keep = new Set(rows.map((r) => r[0]));
   const gone = have.map((r) => r.domain).filter((d) => !keep.has(d));
-  for (const part of chunk(gone, 100)) await pool.query('DELETE FROM contacted_domains WHERE domain IN (?)', [part]);
+  if (pruneGuard('contacted domains', gone.length, have.length)) {
+    for (const part of chunk(gone, 100)) await pool.query('DELETE FROM contacted_domains WHERE domain IN (?)', [part]);
+  }
 }
 
 async function flushUsers() {
@@ -181,7 +196,9 @@ async function flushUsers() {
   const [have] = await pool.query('SELECT email FROM users');
   const keep = new Set(rows.map((r) => r[0]));
   const gone = have.map((r) => r.email).filter((e) => !keep.has(e));
-  for (const part of chunk(gone, 100)) await pool.query('DELETE FROM users WHERE email IN (?)', [part]);
+  if (pruneGuard('users', gone.length, have.length)) {
+    for (const part of chunk(gone, 100)) await pool.query('DELETE FROM users WHERE email IN (?)', [part]);
+  }
 }
 
 const FLUSH = { leads: flushLeads, settings: flushSettings, activity: flushActivity, contacted: flushContacted, users: flushUsers };
@@ -200,4 +217,4 @@ async function flushAll() {
   await flushDirty();
 }
 
-module.exports = { init, data, scheduleFlush, flushAll, loadAll };
+module.exports = { init, data, scheduleFlush, flushAll, loadAll, pruneGuard };
